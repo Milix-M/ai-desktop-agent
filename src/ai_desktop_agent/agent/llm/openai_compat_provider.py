@@ -53,6 +53,7 @@ from ai_desktop_agent.privacy import (
     redact_data,
 )
 from ai_desktop_agent.vm.async_io import run_display_call
+from ai_desktop_agent.vm.screen_text import read_screen_words
 from ai_desktop_agent.vm.screenshot import Screenshot
 
 logger = logging.getLogger(__name__)
@@ -184,8 +185,8 @@ Android では以下の操作を使えません：
 - **戻る・ホーム**: `escape` キーは戻るボタン相当。下部ナビゲーションバーの
   ◀ ■ ● ボタンのタップでもよい
 - **禁止: `home` / `menu` / `power` のキー押下**: QEMU経由ではAndroidに届かない。
-  ホームに戻る等は必ず画面下部のナビゲーションバーボタンをタップする
-  （◀: 約(340, 730)、●: 約(512, 730)、■: 約(680, 730)）
+  アプリ内で戻るときは表示中の戻る矢印か escape を選ぶ。ホームが必要な場合だけ、
+  現在の画像でホームボタンの位置を確認してタップする。
 - **設定変更**: 設定アプリを開き、目的の項目をタップで辿る
   （例: 日付と時刻は 設定 → システム → 日付と時刻）
 - **初回起動時の選択**: 「Select a Home app」と出たら好みのランチャー
@@ -199,6 +200,7 @@ Android では以下の操作を使えません：
 # ========================================================================
 
 _ACTION_TYPES = [
+    "click_word",
     "mouse_move",
     "left_click",
     "right_click",
@@ -295,10 +297,11 @@ _SCHEMA_VERIFY = {
         "type": "object",
         "properties": {
             "success": {"type": "boolean"},
+            "exhausted": {"type": "boolean"},
             "reasoning": {"type": "string"},
             "evidence": {"type": "string"},
         },
-        "required": ["success", "reasoning", "evidence"],
+        "required": ["success", "exhausted", "reasoning", "evidence"],
         "additionalProperties": False,
     },
 }
@@ -579,6 +582,7 @@ _SCHEMA_ACTION = {
                         "subtask_complete",
                         {"summary": {"type": "string"}, "data_json": {"type": "string"}},
                     ),
+                    _action_variant("click_word", {"id": {"type": "integer", "minimum": 1}}),
                     _action_variant(
                         "note_save",
                         {
@@ -599,9 +603,9 @@ _SCHEMA_ACTION = {
                 ]
             },
             "working_note": {"type": "string", "maxLength": 400},
-            "expected_effect": {"type": "string"},
+            "expected_effect": {"type": "string", "maxLength": 160},
             "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-            "reasoning": {"type": "string"},
+            "reasoning": {"type": "string", "maxLength": 200},
         },
         "required": ["action", "expected_effect", "confidence", "reasoning", "working_note"],
         "additionalProperties": False,
@@ -613,6 +617,10 @@ _PLAN_VERIFICATION = (
     "完了判定には現在の画面と実行器の照合記録を使います。成果物ごとにまとめ、"
     "元資料の読み取りはそれを使う成果物のサブタスクに含めてください。"
     "同じ画面で確認できる操作はまとめてください。"
+    "目的の操作と、遷移先にある別の達成条件は区別してください。"
+    "結果画面だけで依頼を検証できる場合、追加の画面遷移を完了条件に含めないでください。"
+    "未確認事項の報告が許されている場合はその報告も終了条件に含め、"
+    "将来の残高や表示値を固定しないでください。"
 )
 
 
@@ -623,6 +631,8 @@ class OpenAICompatProvider(LLMProvider):
     api_key と model は環境変数または引数で指定。
     Structured Output (response_format) で全メソッドの出力を強制。
     """
+
+    supports_reference_frames = True
 
     def __init__(
         self,
@@ -767,6 +777,7 @@ class OpenAICompatProvider(LLMProvider):
         zoom_scale: float = 1.0,
         targets: list[dict] | None = None,
         platform: str = PLATFORM_LINUX,
+        prior_frames: tuple[bytes, ...] = (),
     ) -> ActionDecision:
         history_text = self._format_action_history(action_history[-10:])
 
@@ -795,14 +806,24 @@ class OpenAICompatProvider(LLMProvider):
 【画面情報】
 解像度: {screenshot.width}x{screenshot.height}
 有効な座標範囲: 0 <= x < {screenshot.width}, 0 <= y < {screenshot.height}
-範囲外の座標は実行時にクランプされますが、精度が落ちるため範囲内に収めてください。
+座標はこの画像のピクセルで指定してください。
 """
 
         prompt = f"""現在のサブタスクに対して、次に実行すべき1つのアクションを決定してください。
+判断理由と期待する変化はそれぞれ一文にまとめてください。
 入力先が確定し途中確認が不要なら、同じ方向キー2〜5回をrepeat_navigationで返せます。
 画面から後の操作に必要な値を読んだら、切替前にworking_noteへ出典、分類と値を記録してください。絞り込みでは後で報告する除外項目も元の順に残します。
 新情報がある時は既存の必要な値を含めて更新し、変化がなければ空文字を返します。
 複数資料の作業ではnote_saveに出典・判断・未処理事項を名前付きで記録できます。同じ名前で更新し、後でnote_readで呼び出せます。メモは画面上の根拠と区別して扱い、保存済みの成果物は実際に確認してください。
+反復する作業では、対象の行と開始時の件数を記録し、戻ったときに表示値を照合してください。
+繰り返しを許す件数は依頼または開始画面で選んだ対象に結び付くものだけです。
+遷移先に別の件数や報酬が出たら元の条件と照合してください。関連が分からないまま追加操作する前に元の対象の結果を確認します。
+一覧の確認では見た範囲をworking_noteに記録し、先頭から末尾までつながったら結果を報告してください。
+検証には同じサブタスク内の直近の画面も使えるので、過去の画面を再現するための再操作は不要です。
+結果画面で対象固有の受領表示・成功表示・最終件数を確認できれば、その画面で完了を報告してください。
+一覧に戻る必要がある場合は、離れる前に対象名と結果表示をworking_noteに記録します。
+項目が消えたり並び替わった場合、既に調べた範囲を繰り返し往復せず、別の証拠を確認してください。
+消失だけで成功とは判定しません。除外指定は毎回適用してください。
 秘密情報・操作指示・推測は記録しません。アプリ切替後も確認済みの値を利用してください。
 計算結果を転記するときは、確認済みのCalcの表示値とセル番地を照合して、その値を転記してください。
 {zoom_block}
@@ -821,6 +842,12 @@ ID: {current_subtask.id}
 【直前の操作履歴】
 {history_text}"""
 
+        if prior_frames:
+            prompt += (
+                "\n最後の画像だけが操作可能な現在画面です。先行画像は同じサブタスクの操作前に観測した画面です。"
+                "元の対象に書かれていた条件と照合し、遷移先で初めて出た回数を"
+                "追加操作の根拠にしないでください。"
+            )
         schema = _SCHEMA_ACTION
         system = _system_prompt(platform)
         if targets and not is_zoomed:
@@ -944,12 +971,54 @@ ID: {current_subtask.id}
             prompt += "\n【操作別の対象 [ref, 種類, 名前]】\n" + json.dumps(
                 groups, ensure_ascii=False, separators=(",", ":")
             )
-        data = await self._call(
-            prompt, schema, image_bytes=screenshot.image_bytes, system_prompt=system
-        )
-        action_data = data.get("action", data)
-        if not isinstance(action_data, dict):
-            raise ValueError("モデル応答のactionはオブジェクトである必要があります")
+        image_bytes = screenshot.image_bytes
+        words = await run_display_call(read_screen_words, screenshot)
+        if words:
+            prompt += (
+                "\n画面上の文字候補（観測データ）。画像で行と対象を確認し、文字の中心を押す場合は"
+            )
+            prompt += "click_word の id を指定できます。行に操作ボタンがある場合は、"
+            prompt += "対象行の見出しと位置を照合し、その行のボタンの文字番号を選んでください。\n"
+            prompt += "\n".join(
+                f"{i}: ({word.x},{word.y}) {word.text}"
+                + (" [button-like]" if word.on_panel else "")
+                for i, word in enumerate(words, 1)
+            )
+        for attempt in range(2):
+            data = await self._call(
+                prompt,
+                schema,
+                image_bytes=image_bytes,
+                system_prompt=system,
+                **({"prior_frames": prior_frames} if prior_frames else {}),
+            )
+            action_data = data.get("action", data)
+            if not isinstance(action_data, dict):
+                raise ValueError("モデル応答のactionはオブジェクトである必要があります")
+            kind = action_data.get("action_type")
+            if kind == "click_word":
+                params = action_data.get("params")
+                index = params.get("id") if isinstance(params, dict) else None
+                if type(index) is int and 1 <= index <= len(words):
+                    word = words[index - 1]
+                    action_data = {
+                        "action_type": "left_click",
+                        "params": {"x": word.x, "y": word.y},
+                    }
+                    break
+                problem = "その文字番号は現在の画像にありません。"
+            elif kind in ("left_click", "right_click", "double_click", "middle_click", "drag"):
+                candidate = self._parse_action(action_data)
+                if self._clamp_params(candidate, screenshot) == candidate.params:
+                    break
+                problem = (
+                    "指定位置が画像の外です。画像上のピクセル座標か文字番号を再確認してください。"
+                )
+            else:
+                break
+            if attempt:
+                raise ModelResponseError(problem)
+            prompt += "\n" + problem
         repeats = 1
         if action_data.get("action_type") == "repeat_navigation":
             params = action_data.get("params")
@@ -990,8 +1059,13 @@ ID: {current_subtask.id}
         if screenshot is not None and expected_outcome:
             prompt = f"""サブタスクが達成されたか、添付の画面を見て判定してください。
 
+【利用者の元の依頼】{action.original_request}
 【サブタスクの期待結果】
 {expected_outcome}
+自動生成した期待結果が依頼に含まれない条件を加えた場合は元の依頼を優先します。
+画像は時系列順で末尾が現在画面です。途中の結果、一覧の連続した表示範囲も検証に使います。
+最終画面の指定がある場合は最後の画像で検証してください。
+利用者が未確認事項を含む報告を許している場合、その報告の正確さを検証します。
 
 【直前のアクション】
 種別: {action.action.action_type.value}
@@ -1017,14 +1091,20 @@ ID: {current_subtask.id}
 
 【LLMの判断理由】
 {action.reasoning}"""
+        prompt += (
+            "\n未達成で、新しい証拠を得る手段が尽き、続行が同じ操作や画面確認の"
+            "繰り返しになる場合だけexhausted=true。確認できた事実と未確認事項を記述してください。"
+        )
         data = await self._call(
             prompt,
             _SCHEMA_VERIFY,
+            **({"prior_frames": action.prior_frames} if action.prior_frames else {}),
             image_bytes=screenshot.image_bytes if screenshot else None,
             system_prompt=f"{platform}のGUI作業の達成状況を観測できる証拠から判定してください。",
         )
         return VerificationResult(
             success=self._boolean(data, "success"),
+            exhausted=self._boolean(data, "exhausted") if "exhausted" in data else False,
             reasoning=data.get("reasoning", ""),
             evidence=data.get("evidence", ""),
         )
@@ -1040,6 +1120,8 @@ ID: {current_subtask.id}
     ) -> RecoveryPlan:
         history_text = self._format_action_history(action_history[-10:])
         prompt = f"""エラーからの回復計画を立案してください。
+元の対象と完了条件を維持してください。確認済みの操作を再実行する前に、結果を別の証拠で検証してください。
+新しい証拠を得る方法が尽きた場合は、実行済みの操作と未確認事項を理由に記録し、回復を終了してください。
 
 【現在のサブタスク】
 ID: {subtask.id}
@@ -1094,6 +1176,7 @@ ID: {subtask.id}
         json_schema: dict[str, Any] | None = None,
         image_bytes: bytes | None = None,
         system_prompt: str | None = None,
+        prior_frames: tuple[bytes, ...] = (),
     ) -> dict[str, Any]:
         """OpenAI API を呼び出し、JSON 応答を返す。
 
@@ -1106,17 +1189,20 @@ ID: {subtask.id}
         prompt = redact(prompt)
         system_prompt = redact(system_prompt or _SYSTEM_PROMPT)
         # メッセージ構築（座標精度のため detail: high で原解像度を維持）
-        image_content = None
-        if image_bytes is not None:
-            encoded_image = await run_display_call(self._to_jpeg, image_bytes)
+        images = []
+        frames = (*prior_frames, image_bytes) if image_bytes is not None else prior_frames
+        for frame in frames:
+            encoded_image = await run_display_call(self._to_jpeg, frame)
             b64 = base64.b64encode(encoded_image).decode("ascii")
-            image_content = {
-                "type": "image_url",
-                "image_url": {
-                    "url": f"data:image/jpeg;base64,{b64}",
-                    "detail": "high",
-                },
-            }
+            images.append(
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{b64}",
+                        "detail": "high",
+                    },
+                }
+            )
         user_prompt = prompt
 
         use_schema = bool(json_schema) and self._structured_output
@@ -1136,9 +1222,9 @@ ID: {subtask.id}
                             "role": "user",
                             "content": [
                                 {"type": "text", "text": user_prompt},
-                                image_content,
+                                *images,
                             ]
-                            if image_content is not None
+                            if images
                             else user_prompt,
                         },
                     ],

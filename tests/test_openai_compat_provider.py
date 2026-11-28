@@ -1027,3 +1027,42 @@ class TestEmptyRetry:
             await provider._call("prompt")
         assert provider._client.chat.completions.create.call_count == 3
         assert [call.args for call in provider_retry_sleep.await_args_list] == [(1.5,), (3.0,)]
+
+
+async def test_reground_invalid_click_in_current_frame(monkeypatch):
+    from ai_desktop_agent.vm.screen_text import ScreenWord
+
+    words = [ScreenWord("Open", 110, 40), ScreenWord("Open", 110, 90)]
+    monkeypatch.setattr(
+        "ai_desktop_agent.agent.llm.openai_compat_provider.read_screen_words", lambda _: words
+    )
+    with patch("openai.AsyncOpenAI", autospec=True):
+        provider = OpenAICompatProvider(api_key="test-key")
+    provider._call = AsyncMock(
+        side_effect=[
+            {"action_type": "left_click", "params": {"x": 4000, "y": 4000}},
+            {"action_type": "click_word", "params": {"id": 2}},
+        ]
+    )
+    result = await provider.decide_next_action(
+        Goal("Open the second row"), Subtask("s", "Open"), [], valid_screenshot()
+    )
+    assert result.action == Action(ActionType.LEFT_CLICK, {"x": 110, "y": 90})
+    first, second = provider._call.await_args_list
+    assert first.kwargs["image_bytes"] == second.kwargs["image_bytes"]
+    assert "2: (110,90) Open" in second.args[0]
+    assert "画像の外" in second.args[0]
+
+
+async def test_invalid_word_does_not_click_another_row(monkeypatch):
+    monkeypatch.setattr(
+        "ai_desktop_agent.agent.llm.openai_compat_provider.read_screen_words", lambda _: []
+    )
+    with patch("openai.AsyncOpenAI", autospec=True):
+        provider = OpenAICompatProvider(api_key="test-key")
+    provider._call = AsyncMock(return_value={"action_type": "click_word", "params": {"id": 0}})
+    with pytest.raises(ValueError, match="文字番号"):
+        await provider.decide_next_action(
+            Goal("open"), Subtask("s", "open"), [], valid_screenshot()
+        )
+    assert provider._call.await_count == 2
