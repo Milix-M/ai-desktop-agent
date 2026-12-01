@@ -263,9 +263,10 @@ async def test_disposable_runs_use_fresh_workspaces_and_keep_history(tmp_path, m
         return scheduler
 
     scheduler = start_scheduler()
-    item = await scheduler.add(
-        CreateSchedule(vm_kind="container", instruction="確認", run_at=200, interval=86400)
+    request = CreateSchedule(
+        vm_kind="container", instruction="確認", run_at=200, interval=86400, request_id=uuid4()
     )
+    item = await scheduler.add(request)
     vm_ids = set()
     try:
         for due in [200, 200 + 86400]:
@@ -282,6 +283,7 @@ async def test_disposable_runs_use_fresh_workspaces_and_keep_history(tmp_path, m
             await scheduler.dispatch_due()
             [pending] = await scheduler.list_all()
             assert pending.next_run == due and pending.preparing
+            assert await scheduler.add(request) == pending
             with pytest.raises(HTTPException, match="予約タスク専用"):
                 await server.create_task(
                     server.CreateTaskRequest(vm_id=run.vm_id, instruction="別の指示")

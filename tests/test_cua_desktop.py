@@ -1,9 +1,11 @@
 import asyncio
+import os
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from ai_desktop_agent.vm.cua import CuaDesktop, DriverError
+from tests.test_workspace_files import workspace
 
 
 @pytest.fixture
@@ -214,3 +216,32 @@ async def test_text_report_rejects_switched_window(desktop):
     desktop._active.return_value = 17
     with pytest.raises(DriverError):
         await desktop.render_table(ref, "select * from t1", " | ")
+
+
+@pytest.mark.parametrize("edit_between_moves", [False, True])
+async def test_moving_a_file_again_verifies_against_its_original_contents(
+    desktop, monkeypatch, tmp_path, edit_between_moves
+):
+    (tmp_path / "draft").write_text("original")
+
+    async def workspace_call(action, items=None):
+        fd = os.open(tmp_path, workspace.DIRECTORY)
+        try:
+            return workspace.execute(fd, action, items)
+        finally:
+            os.close(fd)
+
+    monkeypatch.setattr(desktop, "_workspace_call", workspace_call)
+    await desktop.select_workspace("Reports")
+    for source, target in [("draft", "review"), ("review", "final")]:
+        if source == "review" and edit_between_moves:
+            (tmp_path / source).write_text("edited")
+        ref = next(
+            row["ref"] for row in await desktop.observe() if row["action"] == "workspace_move"
+        )
+        await desktop.workspace_files("workspace_move", ref, [{"source": source, "target": target}])
+    evidence = await desktop.workspace_evidence()
+    if edit_between_moves:
+        assert "0/1件" in evidence and "不一致: final" in evidence
+    else:
+        assert "1/1件" in evidence
