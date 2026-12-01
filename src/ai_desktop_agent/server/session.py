@@ -52,7 +52,7 @@ from ai_desktop_agent.server.store import StoredAction, TaskRecord, TaskStore
 from ai_desktop_agent.server.submissions import SubmissionClaim
 from ai_desktop_agent.server.vnc_input import InputAuthority
 from ai_desktop_agent.validation import validate_text
-from ai_desktop_agent.vm.async_io import run_display_call, run_vm_call
+from ai_desktop_agent.vm.async_io import drain_after_cancel, run_display_call, run_vm_call
 from ai_desktop_agent.vm.base import DisplayBackend, held_input
 from ai_desktop_agent.vm.screenshot import Screenshot
 from ai_desktop_agent.vm.vnc_client import VNCClient
@@ -66,18 +66,14 @@ BLACK_SCREEN_THRESHOLD = 2.0
 
 async def _drain_task(task: asyncio.Future, *, ignore_cancellation: bool = False):
     """Finish cleanup before propagating cancellation, including repeated stop requests."""
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-        except Exception:
-            break
-    result = task.result()
-    if cancelled and not ignore_cancellation:
-        raise asyncio.CancelledError
-    return result
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await drain_after_cancel(task)
+        result = task.result()
+        if not ignore_cancellation:
+            raise
+        return result
 
 
 def _image_hash(image_bytes: bytes) -> str:
@@ -259,6 +255,7 @@ class TaskSession:
         self._storage_error: str | None = None
         self._failure: tuple[str, str] | None = None
         self._run_owner: asyncio.Task | None = None
+        self._run_finished = asyncio.Event()
         self._started = asyncio.Event()
         self._startup_error: StorageError | None = None
         self._lifecycle_lock = threading.RLock()
@@ -417,6 +414,7 @@ class TaskSession:
                 await self.aclose()
             finally:
                 self._run_owner = None
+                self._run_finished.set()
                 self._started.set()
 
     async def _run_task(self, goal: Goal) -> bool:
@@ -491,7 +489,11 @@ class TaskSession:
         if owner is not None and owner is not current and not owner.done():
             if not self.loop.is_done:
                 self.stop()
-            await _drain_task(asyncio.gather(owner, return_exceptions=True))
+            if self._task is None:
+                # An inline run borrows its caller's task, which may outlive this session.
+                await _drain_task(asyncio.create_task(self._run_finished.wait()))
+            else:
+                await _drain_task(asyncio.gather(owner, return_exceptions=True))
         # A run cancelled before its first turn publishes its failure in the
         # completion callback. Retain ownership through that publication too.
         if self._cleanup_task is not None and self._cleanup_task is not current:
