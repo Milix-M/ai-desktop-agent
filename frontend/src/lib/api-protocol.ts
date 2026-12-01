@@ -1,4 +1,4 @@
-import type { TaskAction, TaskDetail, TaskSchedule, TaskHistoryItem, VmInfo, VmStatus } from "./types";
+import type { TaskAction, TaskDetail, TaskSchedule, TaskHistoryItem, TaskOutput, VmInfo, VmStatus } from "./types";
 
 type RecordValue = Record<string, unknown>;
 const record = (value: unknown): value is RecordValue => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -39,11 +39,24 @@ function usage(value: unknown): boolean {
     optional(value.elapsed_seconds, nonnegative);
 }
 
+function taskOutputs(value: unknown): value is TaskOutput[] {
+  return Array.isArray(value) && value.every(output => record(output) && text(output.summary) &&
+    optional(output.data, data => data === null || record(data)));
+}
+
+export function parseTaskResultExport(value: unknown, taskId: string): TaskOutput[] {
+  if (!record(value) || value.task_id !== taskId || !taskOutputs(value.result)) {
+    throw new Error("実行結果の応答が不正です");
+  }
+  return value.result;
+}
+
 function taskDetail(value: unknown): value is TaskDetail {
   return taskSummary(value) && Array.isArray(value.actions) && value.actions.every(taskAction) &&
     Array.isArray(value.subtasks) && value.subtasks.every(task => record(task) && identifier(task.id) &&
       text(task.description) && text(task.expected_outcome)) && counter(value.current_subtask_index) &&
-    nonnegative(value.created_at) && record(value.goal) && optional(value.execution_usage, usage);
+    nonnegative(value.created_at) && record(value.goal) && optional(value.execution_usage, usage) &&
+    optional(value.result, taskOutputs);
 }
 
 function parseList<T extends { id: string }>(value: unknown, check: (value: unknown) => value is T, message: string): T[] {

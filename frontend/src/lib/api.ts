@@ -1,6 +1,6 @@
 import type { ScheduleEnvironmentKind, TaskDetail, TaskHistoryItem, TaskStatus, VmInfo, VmStatus } from "./types";
 import { parseTaskStatus } from "./task-protocol";
-import { parseAcknowledgement, parseLogin, parseSchedule, parseSchedules, parseTaskDetail, parseTaskHistory, parseVmInfo, parseVms, parseVmStatus } from "./api-protocol";
+import { parseAcknowledgement, parseLogin, parseSchedule, parseSchedules, parseTaskDetail, parseTaskHistory, parseTaskResultExport, parseVmInfo, parseVms, parseVmStatus } from "./api-protocol";
 import { forgetVmCreation, vmCreationRetry, type CreationKind } from "./vm-creation-retries";
 
 const BACKEND_URL =
@@ -64,7 +64,11 @@ export async function confirmAuthentication(isCurrent: () => boolean = () => tru
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  readBody: (response: Response) => Promise<T> = response => response.json(),
+): Promise<T> {
   const callerSignal = init?.signal;
   const controller = new AbortController();
   const signal = controller.signal;
@@ -99,7 +103,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       checkCancelled();
       throw new ApiError(response.status, detail ? `${detail} (HTTP ${response.status})` : `HTTP ${response.status}`);
     }
-    const result = await response.json();
+    const result = await readBody(response);
     checkCancelled();
     return result;
   } catch (error) {
@@ -306,6 +310,14 @@ export async function getTaskHistory(limit = 20): Promise<TaskHistoryItem[]> {
 
 export async function getTaskDetail(taskId: string): Promise<TaskDetail> {
   return parseTaskDetail(await request<unknown>(`/tasks/${encodeURIComponent(taskId)}`), taskId);
+}
+
+export function getTaskResultFile(taskId: string, signal: AbortSignal) {
+  return request(`/tasks/${encodeURIComponent(taskId)}/result.json`, { signal }, async response => {
+    // Keep the original number literals, including IDs beyond Number.MAX_SAFE_INTEGER.
+    const text = await response.text();
+    return { text, outputs: parseTaskResultExport(JSON.parse(text), taskId) };
+  });
 }
 
 export async function deleteTask(taskId: string): Promise<{ status: string }> {

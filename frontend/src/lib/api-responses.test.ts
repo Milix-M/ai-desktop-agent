@@ -55,6 +55,9 @@ test.each([null, {}, { ...detail, id: "different-task" }, { ...detail, actions: 
   { ...detail, created_at: -1 },
   { ...detail, execution_usage: { estimated_cost_usd: {} } },
   { ...detail, execution_usage: { elapsed_seconds: -1 } },
+  { ...detail, result: {} }, { ...detail, result: [null] },
+  { ...detail, result: [{ summary: [], data: null }] },
+  { ...detail, result: [{ summary: "件数", data: [] }] },
 ])("invalid task details cannot replace a readable task: %j", async value => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(response(value));
   await expect(getTaskDetail("saved")).rejects.toThrow("タスク詳細の応答が不正です");
