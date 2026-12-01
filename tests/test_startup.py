@@ -84,7 +84,8 @@ from pathlib import Path
 if sys.argv[1:]==['compose','version','--short']: print('2.34.0')
 elif sys.argv[1:2]==['version']: print('1.48')
 elif sys.argv[1:]==['compose','config','--environment']:
-    print(Path('.env').read_text().replace('"', '').strip() + '\\nOPENAI_API_KEY=never-print-this-value')
+    print(Path('.env').read_text().replace('"', '').strip())
+    print('OPENAI_API_KEY=never-print-this-value')
 elif 'ai_desktop_agent.server.workspace_migration' in sys.argv:
     print('WORKSPACE_READY',flush=True)
     assert sys.stdin.readline().strip()=='commit'

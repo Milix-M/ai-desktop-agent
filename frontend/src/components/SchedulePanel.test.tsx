@@ -54,8 +54,8 @@ it("keeps acknowledged additions and deletions visible when the list refresh fai
   const remove = screen.getByRole("button", { name: "予約を削除" });
   expect(screen.getByText("日次集計")).toBeVisible();
   fireEvent.click(remove);
-  await waitFor(() => expect(remove).not.toBeInTheDocument());
-  expect(reads).toBeGreaterThanOrEqual(3);
+  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
+  expect(remove).not.toBeInTheDocument();
 });
 
 it("allocates a fresh ID on deliberate resubmission after the previous reservation was deleted", async () => {
