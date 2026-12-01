@@ -100,3 +100,26 @@ async def test_session_publishes_one_durable_order_before_calling_the_model(tmp_
     assert events and all(order == events[0] for order in events)
     assert store.load(session.id).session_order == events[0]
     assert TaskStore(tmp_path).reserve_session_order() > events[0]
+
+
+@pytest.mark.parametrize("counter_exists", [False, True])
+def test_snapshot_repairs_restored_order_before_history_is_deleted(tmp_path, counter_exists):
+    store = TaskStore(tmp_path)
+    store.save(TaskRecord("restored", "保存する", "completed", session_order=42))
+    if counter_exists:
+        store._order_file.write_text('{"last_order":4}')
+    restored = TaskStore(tmp_path)
+    assert restored.current_session_order() == 42
+    assert restored.delete("restored")
+    restarted = TaskStore(tmp_path)
+    assert restarted.current_session_order() == 42
+    assert restarted.reserve_session_order() == 43
+
+
+def test_first_delete_after_restoration_preserves_order_and_counter_metadata(tmp_path):
+    store = TaskStore(tmp_path)
+    store.save(TaskRecord("restored", "保存する", "completed", session_order=42))
+    store._order_file.write_text('{"last_order":4,"source":"backup"}')
+    assert TaskStore(tmp_path).delete("restored")
+    assert TaskStore(tmp_path).reserve_session_order() == 43
+    assert json.loads(store._order_file.read_text()) == {"last_order": 43, "source": "backup"}

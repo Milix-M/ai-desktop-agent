@@ -12,6 +12,7 @@ from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from ai_desktop_agent.server.submissions import SubmissionGoneError, key_digest, task_id_for
 from tests.http import AuthenticatedClient
+from tests.test_websocket_lifecycle import Viewer
 
 
 def test_history_delete_syncs_the_directory_after_unlink(tmp_path, monkeypatch):
@@ -109,9 +110,11 @@ async def test_deletion_waits_for_sync_and_reconciles_overlapping_snapshots(
             raise OSError(errno.EIO, "directory sync failed")
         original_sync(descriptor)
 
+    viewer = Viewer()
+    connection = asyncio.create_task(server.websocket_endpoint(viewer))
     monkeypatch.setattr(store, "latest_per_vm", scan)
-    snapshot = asyncio.create_task(server._task_snapshot())
     request = None
+    updates = []
     try:
         assert await asyncio.to_thread(scanned.wait, 2)
         monkeypatch.setattr(os, "fsync", sync)
@@ -132,9 +135,21 @@ async def test_deletion_waits_for_sync_and_reconciles_overlapping_snapshots(
                     await request
             else:
                 assert (await request).status_code == (503 if sync_fails else 200)
+            release_scan.set()
+            async with asyncio.timeout(2):
+                updates = [await viewer.sent.get(), await viewer.sent.get()]
     finally:
         release_sync.set()
         release_scan.set()
-        await asyncio.gather(snapshot, *([request] if request else []), return_exceptions=True)
-    assert [task.session_id for task in snapshot.result()] == ["previous"]
+        connection.cancel()
+        await asyncio.gather(connection, *([request] if request else []), return_exceptions=True)
+    deleted, snapshot = updates
+    assert deleted == {
+        "type": "task_deleted",
+        "session_id": "latest",
+        "server_id": snapshot["server_id"],
+    }
+    assert snapshot["type"] == "snapshot"
+    assert [task["session_id"] for task in snapshot["tasks"]] == ["previous"]
+    assert not server._ws_deleted_cbs
     assert not server._snapshot_readers

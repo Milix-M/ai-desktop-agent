@@ -298,13 +298,32 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     [addLog]
   );
 
+  const forgetDeletedTask = useCallback((taskId: string) => {
+    deletedTaskIds.current.add(taskId);
+    if (detailRequestId.current === taskId) {
+      selectionVersion.current++;
+      detailRequestId.current = null;
+    }
+    setHistory((prev) => prev.filter((t) => t.id !== taskId));
+    setDetailError((prev) => prev?.taskId === taskId ? null : prev);
+    setSelection((prev) => prev.taskId === taskId ? { ...prev, taskId: null } : prev);
+    setHistoryView((current) => current?.taskId === taskId ? null : current);
+    setVmViews((prev) => Object.fromEntries(Object.entries(prev).map(([id, current]) => [id,
+      current.sessionId === taskId ? { ...EMPTY_VIEW, workerStopped: true,
+        sessionOrder: current.sessionOrder,
+        retiredSessionOrder: Math.max(current.sessionOrder ?? 0, current.retiredSessionOrder ?? 0),
+        logs: current.logs } : current,
+    ])));
+  }, []);
+
   const refreshHistory = useCallback(async () => {
     if (!mounted.current) return;
     const requestVersion = ++historyLoadVersion.current;
     const serverVersion = generation.current.version;
     try {
-      const items = await getTaskHistory();
+      const response = await getTaskHistory();
       if (!mounted.current || requestVersion !== historyLoadVersion.current || serverVersion !== generation.current.version) return;
+      const items = response.filter(item => !deletedTaskIds.current.has(item.id));
       // Keep the retry button when the server deleted the record but its reply was lost.
       const retryId = unconfirmedDeletion.current;
       setHistory(previous => {
@@ -371,7 +390,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
         const current = await getCurrentTask();
         if (disposed) return;
         if (acceptServer(current.server_id, serverVersion) === "ignored") return;
-        if (disposed || initialSelection !== selectionVersion.current ||
+        if (disposed || (current.session_id && deletedTaskIds.current.has(current.session_id)) || initialSelection !== selectionVersion.current ||
             restoreVersion.current !== 0 || navigationVersion.current !== 0) return;
         if (current.session_id && !current.is_running) {
           // 実行中でない永続タスク → 詳細を復元
@@ -430,6 +449,11 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
       const vmId =
         "vm_id" in data ? (data.vm_id ?? undefined) : undefined;
       switch (data.type) {
+        case "task_deleted":
+          if (acceptServer(data.server_id) !== "ignored" && unconfirmedDeletion.current !== data.session_id) {
+            forgetDeletedTask(data.session_id);
+          }
+          break;
         case "snapshot":
           const tasks = data.tasks.filter(task => !task.session_id || !deletedTaskIds.current.has(task.session_id));
           setStatusSynchronized(true);
@@ -476,7 +500,13 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
               }
             }
           }
-          if (generation.current.version === previousVersion) refreshHistory();
+          if (generation.current.version === previousVersion) {
+            refreshHistory();
+            const taskId = detailRequestId.current;
+            if (!restoreSelection && taskId && !creationController.current && unconfirmedDeletion.current !== taskId) {
+              void showTaskDetail(taskId);
+            }
+          }
           break;
         case "state":
           updateView(vmId, {
@@ -523,10 +553,14 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
             manualInput: null,
           });
           refreshHistory();
+          if (data.session_id && detailRequestId.current === data.session_id &&
+              !creationController.current && unconfirmedDeletion.current !== data.session_id) {
+            void showTaskDetail(data.session_id);
+          }
           break;
       }
     },
-    [acceptServer, addLog, refreshHistory, showTaskDetail, updateView]
+    [acceptServer, addLog, forgetDeletedTask, refreshHistory, showTaskDetail, updateView]
   );
 
   const handleStatusDisconnect = useCallback(() => setStatusSynchronized(false), []);
@@ -810,22 +844,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
               }
               if (!mounted.current || generation.current.version !== serverVersion) return;
               unconfirmedDeletion.current = null;
-              deletedTaskIds.current.add(taskId);
-              historyLoadVersion.current++;
-              if (detailRequestId.current === taskId) {
-                selectionVersion.current++;
-                detailRequestId.current = null;
-              }
-              setHistory((prev) => prev.filter((t) => t.id !== taskId));
-              setDetailError((prev) => prev?.taskId === taskId ? null : prev);
-              setSelection((prev) => prev.taskId === taskId ? { ...prev, taskId: null } : prev);
-              setHistoryView((current) => current?.taskId === taskId ? null : current);
-              setVmViews((prev) => Object.fromEntries(Object.entries(prev).map(([id, current]) => [id,
-                current.sessionId === taskId ? { ...EMPTY_VIEW, workerStopped: true,
-                  sessionOrder: current.sessionOrder,
-                  retiredSessionOrder: Math.max(current.sessionOrder ?? 0, current.retiredSessionOrder ?? 0),
-                  logs: current.logs } : current,
-              ])));
+              forgetDeletedTask(taskId);
               addLog("履歴を削除", "state");
             }}
           />

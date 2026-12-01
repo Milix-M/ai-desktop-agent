@@ -1,5 +1,7 @@
 """タスク永続化（store + 履歴API）のテスト。"""
 
+import json
+
 import pytest
 from httpx import ASGITransport
 
@@ -7,6 +9,7 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.state import Goal, Subtask
 from ai_desktop_agent.server import app as server_app
+from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import ACTIVE_STATES, TaskRecord, TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -86,6 +89,59 @@ class TestTaskStore:
         assert store.load("run1").state == "interrupted"
         assert store.load("run1").success is False
         assert store.load("done1").state == "completed"
+
+    def test_interrupt_preserves_extensions_and_repairs_partial_admission(self, store):
+        from ai_desktop_agent.server.submissions import key_digest, task_id_for
+
+        digest = key_digest("interrupted-receipt")
+        task_id = task_id_for(digest)
+        original = {
+            "id": task_id,
+            "instruction": "旧版の履歴",
+            "state": "executing",
+            "revision": 3,
+            "created_at": 123,
+            "updated_at": 124,
+            "request_digest": digest,
+            "request_fingerprint": "b" * 64,
+            "state_history": [{"state": "executing", "vendor_extra": ["version", 2]}],
+            "subtasks": [{"id": "old", "description": "保存"}],
+        }
+        path = store._dir / f"{task_id}.json"
+        path.write_text(json.dumps(original), encoding="utf-8")
+        assert store.mark_interrupted() == 1
+        restored = json.loads(path.read_text())
+        assert restored == {
+            **original,
+            "state": "interrupted",
+            "success": False,
+            "updated_at": restored["updated_at"],
+            "revision": 4,
+        }
+        assert restored["updated_at"] > original["updated_at"]
+        assert store._read_receipt(digest)["task_id"] == task_id
+        assert store.load(task_id).state == "interrupted"
+
+    @pytest.mark.parametrize("invalid", ["action", "depth", "state", "duplicate-json-key"])
+    def test_invalid_update_cannot_replace_a_readable_record(self, store, invalid):
+        original = _record()
+        store.save(original)
+        path = store._dir / f"{original.id}.json"
+        saved = path.read_bytes()
+        replacement = _record()
+        if invalid == "action":
+            replacement.actions[0].success = "false"
+        elif invalid == "state":
+            replacement.state = "unsupported"
+        elif invalid == "duplicate-json-key":
+            replacement.goal = {1: "first", "1": "second"}
+        else:
+            for _ in range(70):
+                replacement.goal = {"nested": replacement.goal}
+        with pytest.raises(StorageError):
+            store.save(replacement)
+        assert path.read_bytes() == saved
+        assert store.load(original.id).actions[0].success is True
 
     def test_active_states_covered(self):
         assert {"executing", "verifying", "recovering", "paused"} <= ACTIVE_STATES

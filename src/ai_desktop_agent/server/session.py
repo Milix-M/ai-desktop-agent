@@ -584,6 +584,8 @@ class TaskSession:
                     at=r.at,
                     reasoning=r.reasoning,
                     confidence=r.confidence,
+                    subtask_description=r.subtask_description,
+                    expected_outcome=r.expected_outcome,
                 )
                 for r in ctx.action_history
             ],

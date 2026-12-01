@@ -58,6 +58,8 @@ function message(value: unknown): value is WsMessage {
       return identity(value) && identifier(value.action_type) && text(value.description) && typeof value.success === "boolean";
     case "error":
       return identity(value) && text(value.message);
+    case "task_deleted":
+      return identifier(value.session_id) && identifier(value.server_id);
     case "complete":
       return identity(value) && typeof value.success === "boolean";
     case "status":

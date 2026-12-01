@@ -89,6 +89,25 @@ async def test_history_access_does_not_block_other_requests(tmp_path, monkeypatc
         ("updated_at", float("inf")),
         ("updated_at", 10**400),
         ("vm_id", {}),
+        ("vm_id", ""),
+        ("state", "unknown"),
+        ("subtasks", [{}]),
+        ("subtasks", [{"id": "", "description": "保存"}]),
+        ("subtasks", [{"id": "s", "description": False}]),
+        ("revision", 2**53),
+        ("execution_usage", {"elapsed_seconds": "0"}),
+        (
+            "actions",
+            [
+                {
+                    "action_type": "wait",
+                    "params": {},
+                    "description": "",
+                    "success": True,
+                    "confidence": 2,
+                }
+            ],
+        ),
         ("success", {}),
         ("id", "../outside"),
         ("id", "other-valid-id"),
@@ -232,16 +251,14 @@ async def test_concurrent_saves_are_ordered_and_freeze_nested_action_params(tmp_
     session.loop.start(Goal("保存する"))
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask("s", "保存する")])
-    params = {"text": "before"}
-    action = Action(ActionType.TYPE, params)
-    # Simulate a future structured parameter without involving action execution.
-    params["extra"] = {"nested": ["before"]}
+    params = {"keys": ["ctrl", "s"]}
+    action = Action(ActionType.KEY_COMBO, params)
     session.loop.record_action(action, True)
     first = asyncio.create_task(session._persist())
     second = None
     try:
         assert await asyncio.to_thread(entered.wait, 1)
-        params["extra"]["nested"].append("after")
+        params["keys"][1] = "p"
         session.loop.pause()
         second = asyncio.create_task(session._persist())
         await asyncio.sleep(0)
@@ -255,38 +272,40 @@ async def test_concurrent_saves_are_ordered_and_freeze_nested_action_params(tmp_
     assert maximum == 1
     assert [r.state for r in saved] == ["executing", "paused"]
     assert saved[0].revision < saved[1].revision
-    assert saved[0].actions[0].params["extra"]["nested"] == ["before"]
-    assert saved[1].actions[0].params["extra"]["nested"] == ["before", "after"]
+    assert saved[0].actions[0].params == {"keys": ["ctrl", "s"]}
+    assert saved[1].actions[0].params == {"keys": ["ctrl", "s"]}
 
 
 @pytest.mark.parametrize("operation", ["list", "summaries", "latest_per_vm", "mark_interrupted"])
 def test_scanning_history_does_not_retain_all_action_histories(tmp_path, monkeypatch, operation):
     store = TaskStore(tmp_path)
     for index in range(50):
-        (store._dir / f"task-{index}.json").write_text("{}")
-    live = peak = 0
-
-    def released():
-        nonlocal live
-        live -= 1
-
-    def load(task_id):
-        nonlocal live, peak
-        index = int(task_id.split("-")[-1])
         record = TaskRecord(
-            task_id,
+            f"task-{index}",
             "保存する",
             "completed",
             updated_at=index,
             vm_id=f"vm-{index % 2}",
             actions=[StoredAction("type", {"text": "large payload"}, "入力する", index % 2 == 0)],
         )
+        (store._dir / f"{record.id}.json").write_text(json.dumps(record.to_dict()))
+    live = peak = parsed = 0
+    parse = TaskRecord.from_dict
+
+    def released():
+        nonlocal live
+        live -= 1
+
+    def track(document):
+        nonlocal live, peak, parsed
+        record = parse(document)
         live += 1
+        parsed += 1
         peak = max(peak, live)
         weakref.finalize(record, released)
         return record
 
-    monkeypatch.setattr(store, "load", load)
+    monkeypatch.setattr(TaskRecord, "from_dict", staticmethod(track))
     if operation == "list":
         assert [r.id for r in store.list(limit=3)] == ["task-49", "task-48", "task-47"]
     elif operation == "summaries":
@@ -300,6 +319,7 @@ def test_scanning_history_does_not_retain_all_action_histories(tmp_path, monkeyp
         assert all("actions" not in item for item in items)
     else:
         assert store.mark_interrupted() == 0
+    assert parsed == 50
     assert peak <= 6, f"{operation} retained {peak} full action histories"
 
 
@@ -377,3 +397,47 @@ async def test_repeated_stop_drains_terminal_write_and_still_notifies_ui(tmp_pat
     assert completed == [False]
     assert not session.display.is_connected
     llm.aclose.assert_awaited_once()
+
+
+async def test_history_io_failure_can_be_retried_without_reporting_data_loss(tmp_path, monkeypatch):
+    from ai_desktop_agent.server import store as storage
+
+    store = TaskStore(tmp_path)
+    store.save(TaskRecord("saved", "保存する", "executing", session_order=12))
+    path = store._dir / "saved.json"
+    original = storage._read_json
+
+    def fail_read(entry):
+        if entry == path:
+            raise OSError("disk read error")
+        return original(entry)
+
+    monkeypatch.setattr(server, "get_store", lambda: store)
+    with monkeypatch.context() as fault:
+        fault.setattr(storage, "_read_json", fail_read)
+        async with AuthenticatedClient(
+            transport=ASGITransport(app=server.app), base_url="http://test"
+        ) as api:
+            assert (await api.get("/tasks/saved")).status_code == 503
+            assert (await api.get("/tasks")).status_code == 503
+        for operation in (
+            store.redact_existing,
+            store.mark_interrupted,
+            store.reserve_session_order,
+        ):
+            with pytest.raises(StorageError):
+                operation()
+    assert store.mark_interrupted() == 1
+    assert store.load("saved").state == "interrupted"
+    assert store.reserve_session_order() == 13
+
+
+def test_legacy_subtasks_receive_default_outcome_without_changing_disk(tmp_path):
+    store = TaskStore(tmp_path)
+    path = store._dir / "old.json"
+    original = json.dumps({"id": "old", "subtasks": [{"id": "step", "description": "保存"}]})
+    path.write_text(original)
+    assert store.load("old").subtasks == [
+        {"id": "step", "description": "保存", "expected_outcome": ""}
+    ]
+    assert path.read_text() == original
