@@ -1131,11 +1131,12 @@ ID: {subtask.id}
         completion_limit = self._max_tokens
         if (
             self._completion_limit_only
+            and self._model == "gpt-6.2-sol"
             and not self._explicit_limit
             and operation in {_SCHEMA_INITIAL["name"], _SCHEMA_DECOMPOSE["name"]}
         ):
-            # A plan contains several descriptions and acceptance criteria, plus model reasoning.
-            completion_limit = 6000
+            # Smallest tested cap that returned complete plans across the calibration cases.
+            completion_limit = 3000
         retry_ceiling = self._max_tokens if self._explicit_limit else completion_limit * 4
         for attempt in range(max_retries):
             try:

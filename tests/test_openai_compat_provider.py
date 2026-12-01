@@ -1029,11 +1029,18 @@ class TestEmptyRetry:
         assert [call.args for call in provider_retry_sleep.await_args_list] == [(1.5,), (3.0,)]
 
 
-@pytest.mark.parametrize("explicit, expected", [(None, [6000, 12000]), (900, [900, 900])])
-async def test_plan_budget_and_truncated_json(provider_retry_sleep, explicit, expected):
+@pytest.mark.parametrize(
+    "model, explicit, expected",
+    [
+        ("gpt-6.2-sol", None, [3000, 6000]),
+        ("gpt-6.2-sol", 900, [900, 900]),
+        ("gpt-5", None, [1500, 3000]),
+    ],
+)
+async def test_plan_budget_and_truncated_json(provider_retry_sleep, model, explicit, expected):
     from ai_desktop_agent.agent.llm.openai_compat_provider import _SCHEMA_DECOMPOSE
 
-    provider = OpenAICompatProvider(model="gpt-6.2-sol", api_key="test-key", max_tokens=explicit)
+    provider = OpenAICompatProvider(model=model, api_key="test-key", max_tokens=explicit)
     partial = TestEmptyRetry._resp('{"subtasks":')
     partial.choices[0].finish_reason = "length"
     complete = TestEmptyRetry._resp('{"subtasks":[]}')
