@@ -414,7 +414,7 @@ class VmPool(DockerClientOwner):
             vm_id = f"{prefix}-{uuid.uuid4().hex[:8]}"
         elif not re.fullmatch(rf"{prefix}-[0-9a-f]{{24}}", vm_id):
             raise ValueError("作成する環境のIDが不正です")
-        elif any(vm.id == vm_id for vm in listed) or self._load_state(vm_id) is not None:
+        if any(vm.id == vm_id for vm in listed):
             raise ValueError("同じIDの環境が既に存在します")
         vnc_port = ws_port = 0
 
@@ -1182,10 +1182,12 @@ class VmPool(DockerClientOwner):
     def _load_state(self, vm_id: str) -> dict | None:
         return self._load_all_states().get(vm_id)
 
-    def _save_state(self, vm_id: str, info: dict) -> None:
+    def _save_state(self, vm_id: str, info: dict, *, require_new: bool = False) -> None:
         path = self._state_path()
         with metadata_lock(path):
             states = self._load_all_states()
+            if require_new and vm_id in states:
+                raise ValueError("同じIDの環境が既に存在します")
             states[vm_id] = {**states.get(vm_id, {}), **info, "updated_at": time.time()}
             self._validate_states(states)
             atomic_json(path, states)
@@ -1200,7 +1202,7 @@ class VmPool(DockerClientOwner):
     @contextmanager
     def _creation(self, docker: Any, vm_id: str, allocation: dict):
         # Reserve durable metadata before allocating containers or disk space.
-        self._save_state(vm_id, allocation)
+        self._save_state(vm_id, allocation, require_new=True)
         try:
             yield
         except Exception as failure:

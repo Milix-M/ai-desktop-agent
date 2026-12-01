@@ -5,6 +5,7 @@ Dockerfile / entrypoint.sh / build-vm-image.sh の構文と
 """
 
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -629,6 +630,32 @@ class TestAndroidScripts:
         result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert "F-Droid.apk" in path.read_text()
+
+    def test_interrupted_apk_download_can_be_retried_and_preserves_an_existing_apk(
+        self, tmp_path, monkeypatch
+    ):
+        scripts = tmp_path / "scripts"
+        scripts.mkdir()
+        script = shutil.copy2(PROJECT_ROOT / "scripts/fetch-apks.sh", scripts)
+        curl = scripts / "curl"
+        curl.write_text(
+            '#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\n'
+            'printf "%s" "$APK_CONTENT" > "$2"\nexit "$CURL_STATUS"\n'
+        )
+        curl.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{scripts}:{os.environ['PATH']}")
+        apk = tmp_path / "android/apks/F-Droid.apk"
+        monkeypatch.setenv("APK_CONTENT", "PKpartial")
+        monkeypatch.setenv("CURL_STATUS", "18")
+        assert subprocess.run([script], capture_output=True).returncode != 0
+        assert not apk.exists()
+        monkeypatch.setenv("APK_CONTENT", "PKcomplete")
+        monkeypatch.setenv("CURL_STATUS", "0")
+        subprocess.run([script], capture_output=True, check=True)
+        monkeypatch.setenv("APK_CONTENT", "service unavailable")
+        assert subprocess.run([script, "--force"], capture_output=True).returncode != 0
+        assert apk.read_bytes() == b"PKcomplete"
+        assert list(apk.parent.iterdir()) == [apk]
 
     def test_apks_gitignored(self):
         content = (PROJECT_ROOT / ".gitignore").read_text()
