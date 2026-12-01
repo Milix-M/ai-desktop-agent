@@ -52,13 +52,15 @@ docker compose --profile kvm build --pull \
 docker compose --profile kvm up -d android
 ```
 
-[操作画面](http://localhost:3000)にログインし、Androidのタブを選ぶ。動的環境を追加するには、[QEMU VMの起動条件](../README.md#起動する)を満たした状態で `./scripts/up.sh` を実行してから［+ Android追加］を選ぶ。APIでは `POST /vms` に `kind: android` を指定する。
+[操作画面](http://localhost:3000)にログインし、Androidのタブを選ぶ。動的環境を追加する場合は、KVMを使えるx86_64ホストで `USE_KVM=auto` として `./scripts/up.sh` を実行し、上の手順でAndroidイメージをビルドしてから［+ Android追加］を選ぶ。初期環境がXfceコンテナでも、Androidの追加と使い捨てAndroidの予約ができる。APIでは `POST /vms` に `kind: android` を指定する。
 
 ## データを保存する
 
 カーネルから起動する構成では、ext4イメージをAndroidの `/data` として使い、再起動後も設定を保持する。固定環境のホスト側イメージは `android/android-data.img` となる。手動で作る場合、`./scripts/mk-android-data.sh` の引数でサイズをMB単位で指定できる。既定は1024 MB。動的環境のイメージはコンテナ内に自動作成する。ISOからのLive起動では `/data` が一時領域となり、再起動すると設定が消える。
 
 ## 初期設定を確認する
+
+既定のカーネル直接起動では、VNCに接続でき、Androidが起動完了を通知すると［準備中］が解除される。予約タスクもこの時点から実行できる。ISOのブートメニュー、ADB転送を無効にした構成、Wi-Fiを手動設定する構成では、VNCの接続をもって準備完了とする。
 
 バックエンドは起動したAndroidをADBで検出し、ホームアプリ、タイムゾーン（`Asia/Tokyo`）、スリープ設定を適用する。通信には既定でEthernetのDHCPを使う。ADBに接続できない場合は次の巡回で再試行する。タスク開始や環境の停止・起動・削除があると設定を中断し、未完の設定を改めて試す。自動設定を無効にするには `ANDROID_PROVISION=0` を指定する。
 

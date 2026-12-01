@@ -855,6 +855,8 @@ class VmPool(DockerClientOwner):
         読み取り専用テンプレートから独立したディスクを複製する。
         backing参照を使わず、テンプレートへの依存を残さない。
         """
+        from docker.types import Mount
+
         docker = self._docker()
         overlay_host_dir = self._host_path("vm/overlays", self._overlays_dir, shared=True)
         base_host = self._host_path("vm/desktop.qcow2", BASE_IMAGE_IN_VM)
@@ -878,8 +880,9 @@ class VmPool(DockerClientOwner):
                 ],
                 volumes={
                     str(Path(overlay_host).parent): {"bind": "/vm/instance", "mode": "rw"},
-                    base_host: {"bind": BASE_IMAGE_IN_VM, "mode": "ro"},
                 },
+                # A missing template must not become an empty host directory.
+                mounts=[Mount(BASE_IMAGE_IN_VM, base_host, type="bind", read_only=True)],
                 labels={
                     LABEL_VM_ID: vm_id,
                     LABEL_PROJECT: self._project_name(docker),

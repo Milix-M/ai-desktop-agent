@@ -2,6 +2,10 @@
 # Select one initial environment. Source this file to test selection without starting Docker.
 set -euo pipefail
 
+host_has_kvm() {
+  [[ -e "$1" && ( "$2" == x86_64 || "$2" == amd64 ) ]]
+}
+
 choose_profile() {
   local mode="$1" device="$2" arch="$3" file
   case "$mode" in auto|true|false) ;; *) echo 'USE_KVM must be auto, true, or false' >&2; return 2 ;; esac
@@ -9,7 +13,7 @@ choose_profile() {
     echo container
     return
   fi
-  if [[ ! -e "$device" || ( "$arch" != x86_64 && "$arch" != amd64 ) ]]; then
+  if ! host_has_kvm "$device" "$arch"; then
     if [[ "$mode" == true ]]; then
       echo 'USE_KVM=true requires an x86_64 host with /dev/kvm. Use USE_KVM=false for a container desktop.' >&2
       return 1
@@ -70,7 +74,7 @@ main() {
     echo "Docker Engine API 1.48 or later is required for gw_priority (found $engine_api)." >&2
     return 1
   fi
-  local settings key value mode profile environment runtime=""
+  local settings key value mode profile environment arch runtime=""
   # Resolve settings the same way as Compose, and retain only the keys used here.
   settings="$(docker compose config --environment | awk '/^(USE_KVM|DESKTOP_RUNTIME)=/')"
   while IFS='=' read -r key value; do
@@ -85,16 +89,22 @@ main() {
   esac
   mode="${mode:-auto}"
   mode="${mode,,}"
-  profile="$(choose_profile "$mode" /dev/kvm "$(uname -m)")"
+  arch="$(uname -m)"
+  profile="$(choose_profile "$mode" /dev/kvm "$arch")"
   if [[ "$runtime" == runsc && "$(docker info --format '{{if index .Runtimes "runsc"}}yes{{end}}')" != yes ]]; then
     echo 'DESKTOP_RUNTIME=runsc requires the runsc runtime to be registered with Docker.' >&2
     return 1
   fi
+  # Android needs host KVM even when the missing Linux disk selects an Xfce primary.
+  export USE_KVM=false
+  if [[ "$mode" != false ]] && host_has_kvm /dev/kvm "$arch"; then
+    export USE_KVM=true
+  fi
   if [[ "$profile" == kvm ]]; then
-    export VNC_HOST=vm USE_KVM=true
+    export VNC_HOST=vm
     environment=vm
   else
-    export VNC_HOST=desktop USE_KVM=false
+    export VNC_HOST=desktop
     environment=desktop
   fi
   # Build before stopping anything. The guard preserves a verified home backup and

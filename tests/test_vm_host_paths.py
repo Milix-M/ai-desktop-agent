@@ -49,7 +49,9 @@ def test_local_launch_passes_absolute_host_paths_to_docker(environment, tmp_path
     client.containers.get = local
     copied = pool._create_overlay("vm-local-copy", image="test-vm-image:latest")
     [copy] = client.containers.runs
-    assert str(tmp_path / "vm/desktop.qcow2") in copy["volumes"]
+    [template] = copy["mounts"]
+    assert template["Source"] == str(tmp_path / "vm/desktop.qcow2")
+    assert template["Target"] == "/vm/desktop.qcow2" and template["ReadOnly"]
     assert all(Path(p).is_absolute() for p in copy["volumes"])
     assert Path(copied) == tmp_path / "view/vm-local-copy/disk.qcow2"
 
@@ -66,7 +68,7 @@ def test_vm_files_follow_the_vm_mount_instead_of_the_metadata_location(
     ]
     result = pool.create_vm(kind="qemu")
     copy, runtime = client.containers.runs
-    assert str(tmp_path / "disks/desktop.qcow2") in copy["volumes"]
+    assert copy["mounts"][0]["Source"] == str(tmp_path / "disks/desktop.qcow2")
     assert str(tmp_path / "disks/overlays" / result.id) in copy["volumes"]
     assert str(tmp_path / "disks/sockets") in runtime["volumes"]
 
@@ -82,7 +84,7 @@ def test_individual_resource_mounts_and_the_longest_parent_are_respected(environ
     ]
     result = pool.create_vm(kind="qemu")
     copy, runtime = client.containers.runs
-    assert str(tmp_path / "base.qcow2") in copy["volumes"]
+    assert copy["mounts"][0]["Source"] == str(tmp_path / "base.qcow2")
     assert str(tmp_path / "disk-bank" / result.id) in copy["volumes"]
     assert str(tmp_path / "endpoints") in runtime["volumes"]
     assert not any("old-vm" in p for p in copy["volumes"])
