@@ -504,6 +504,11 @@ class TaskDetail(TaskSummary):
     execution_usage: dict = {}
 
 
+class TaskResultExport(BaseModel):
+    task_id: str
+    result: list[TaskOutput]
+
+
 def _to_summary(d: dict) -> TaskSummary:
     return TaskSummary(
         id=d.get("id", ""),
@@ -1122,14 +1127,29 @@ async def list_tasks(limit: int = Query(default=20, ge=1, le=1000)) -> list[Task
     return [_to_summary(record) for record in records]
 
 
+def _load_task_record(task_id: str) -> TaskRecord:
+    rec = get_store().load(task_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    return rec
+
+
+@app.get("/tasks/{task_id}/result.json", response_model=TaskResultExport)
+def export_task_result(task_id: str) -> Response:
+    """保存済みの実行結果を UTF-8 の JSON ファイルとして返す。"""
+    rec = _load_task_record(task_id)
+    document = TaskResultExport(task_id=rec.id, result=rec.result)
+    return Response(
+        content=document.model_dump_json(indent=2) + "\n",
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="result-{rec.id}.json"'},
+    )
+
+
 @app.get("/tasks/{task_id}", response_model=TaskDetail)
 async def get_task(task_id: str) -> TaskDetail:
     """タスク詳細（操作履歴つき）を返す。リロード後のログ復元用。"""
-    from fastapi import HTTPException
-
-    rec = await asyncio.to_thread(get_store().load, task_id)
-    if rec is None:
-        raise HTTPException(status_code=404, detail="task not found")
+    rec = await asyncio.to_thread(_load_task_record, task_id)
     d = rec.to_dict()
     summary = _to_summary(d)
     return TaskDetail(

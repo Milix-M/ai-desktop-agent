@@ -56,6 +56,69 @@ async def test_schedule_api_dispatch_and_restart(tmp_path, monkeypatch):
         assert (await api.get("/schedules")).json() == []
 
 
+async def test_retry_after_cancel_cannot_recreate_a_future_schedule(tmp_path, monkeypatch):
+    now = 100
+    monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: now))
+    submit = AsyncMock(return_value="rebooked")
+    scheduler = Scheduler(submit, tmp_path)
+    scheduler.initialize()
+    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    async with AuthenticatedClient(
+        transport=httpx.ASGITransport(app=server.app), base_url="http://test"
+    ) as api:
+        payload = {
+            "vm_kind": "android",
+            "instruction": "予定を確認",
+            "run_at": 200,
+            "request_id": str(uuid4()),
+        }
+        accepted = await api.post("/schedules", json=payload)
+        assert accepted.status_code == 201
+        path = "/schedules/" + accepted.json()["id"]
+        assert (await api.delete(path)).is_success
+        assert (await api.delete(path)).is_success
+
+        restarted = Scheduler(submit, tmp_path)
+        restarted.initialize()
+        monkeypatch.setattr(server.app.state, "scheduler", restarted)
+        assert (await api.post("/schedules", json=payload)).status_code == 410
+        assert (await api.get("/schedules")).json() == []
+        replacement = await api.post("/schedules", json=payload | {"request_id": str(uuid4())})
+        assert replacement.status_code == 201
+        now = 200
+        await restarted.dispatch_due()
+        submit.assert_awaited_once()
+
+
+async def test_cancel_another_due_schedule_while_task_admission_is_waiting(tmp_path, monkeypatch):
+    now = 100
+    monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: now))
+    entered, release = asyncio.Event(), asyncio.Event()
+    started = []
+
+    async def submit(item, key):
+        started.append(item.id)
+        entered.set()
+        await release.wait()
+        return "started-task"
+
+    scheduler = Scheduler(submit, tmp_path)
+    scheduler.initialize()
+    first = await scheduler.add(CreateSchedule(vm_id="desk-a", instruction="先の予約", run_at=200))
+    second = await scheduler.add(CreateSchedule(vm_id="desk-b", instruction="後の予約", run_at=201))
+    now = 205
+    dispatch = asyncio.create_task(scheduler.dispatch_due())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(scheduler.remove(second.id), 2)
+    finally:
+        release.set()
+        await dispatch
+    [remaining] = await scheduler.list_all()
+    assert started == [first.id]
+    assert remaining.id == first.id and remaining.last_task_id == "started-task"
+
+
 @pytest.mark.parametrize("failure", [HTTPException(409, "実行中"), RuntimeError()])
 async def test_recurring_schedule_coalesces_missed_runs_and_records_failure(
     tmp_path, monkeypatch, failure

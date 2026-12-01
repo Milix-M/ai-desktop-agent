@@ -33,6 +33,7 @@ attempts=[]
 launch=type(client.containers).run
 def checked(collection,image,*args,**kwargs):
     sources=list(kwargs.get('volumes',{}))
+    sources.extend(m['Source'] for m in kwargs.get('mounts',[]))
     attempts.append(sources)
     safe=lambda source:source in allowed or any(source.startswith(base+'/') for base in allowed)
     if not all(safe(source) for source in sources):

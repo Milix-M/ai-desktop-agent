@@ -10,14 +10,61 @@ import httpx
 from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
+from ai_desktop_agent.agent.output import TaskOutput
+from ai_desktop_agent.privacy import REDACTED
 from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server.session import TaskSession
-from ai_desktop_agent.server.store import TaskStore
+from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from ai_desktop_agent.server.webhook import TaskWebhook
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 from tests.http import AuthenticatedClient
 
 SECRET = "webhook-test-secret-0123456789abcdef"
+
+
+async def test_result_export_preserves_values_and_excludes_task_history(tmp_path, monkeypatch):
+    store = TaskStore(tmp_path)
+    monkeypatch.setattr(server, "_store", store)
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    data = {"注文番号": [9007199254740993], "残り": 0, "注記": SECRET}
+    store.save(
+        TaskRecord(
+            "orders",
+            "指示には内部メモを含む",
+            "completed",
+            result=[
+                TaskOutput(summary="発送待ち一覧", data=data),
+                TaskOutput(summary="確認済み"),
+            ],
+        )
+    )
+    # Old records may predate the result field entirely.
+    (store._dir / "legacy.json").write_text('{"id":"legacy","state":"completed"}')
+    transport = httpx.ASGITransport(app=server.app)
+    async with (
+        AuthenticatedClient(transport=transport, base_url="http://test") as api,
+        httpx.AsyncClient(transport=transport, base_url="http://test") as anonymous,
+    ):
+        path = "/tasks/orders/result.json"
+        assert (await anonymous.get(path)).status_code == 401
+        response = await api.get(path)
+        assert response.status_code == 200
+        assert response.headers["Content-Type"] == "application/json"
+        assert (
+            response.headers["Content-Disposition"] == 'attachment; filename="result-orders.json"'
+        )
+        assert response.json() == {
+            "task_id": "orders",
+            "result": [
+                {"summary": "発送待ち一覧", "data": {**data, "注記": REDACTED}},
+                {"summary": "確認済み", "data": None},
+            ],
+        }
+        assert (await api.get("/tasks/legacy/result.json")).json() == {
+            "task_id": "legacy",
+            "result": [],
+        }
+        assert (await api.get("/tasks/missing/result.json")).status_code == 404
 
 
 async def test_task_result_survives_reload_and_is_signed_for_webhook(tmp_path, monkeypatch):

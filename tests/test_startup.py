@@ -68,12 +68,13 @@ def test_kvm_selection_only_needs_the_disk_with_its_own_boot_files(tmp_path):
     assert result.returncode == 0 and result.stdout.strip() == "kvm"
 
 
-def test_startup_uses_compose_configuration_and_does_not_print_other_settings(tmp_path):
+@pytest.mark.parametrize("mode,expected_kvm", [("false", "false"), ("auto", "true")])
+def test_container_primary_passes_host_kvm_policy_to_backend(tmp_path, mode, expected_kvm):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     startup = scripts / "up.sh"
     startup.write_bytes((ROOT / "scripts/up.sh").read_bytes())
-    (tmp_path / ".env").write_text('USE_KVM="false"\n')
+    (tmp_path / ".env").write_text(f'USE_KVM="{mode}"\n')
     tools = tmp_path / "bin"
     tools.mkdir()
     docker = tools / "docker"
@@ -83,7 +84,8 @@ from pathlib import Path
 if sys.argv[1:]==['compose','version','--short']: print('2.34.0')
 elif sys.argv[1:2]==['version']: print('1.48')
 elif sys.argv[1:]==['compose','config','--environment']:
-    print('USE_KVM=false\\nOPENAI_API_KEY=never-print-this-value')
+    print(Path('.env').read_text().replace('"', '').strip())
+    print('OPENAI_API_KEY=never-print-this-value')
 elif 'ai_desktop_agent.server.workspace_migration' in sys.argv:
     print('WORKSPACE_READY',flush=True)
     assert sys.stdin.readline().strip()=='commit'
@@ -93,7 +95,7 @@ else:
     docker.chmod(0o755)
     output = tmp_path / "record.json"
     result = subprocess.run(
-        ["bash", str(startup)],
+        ["bash", "-c", 'source "$1"; host_has_kvm() { return 0; }; main', "bash", str(startup)],
         env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "STARTUP_RECORD": str(output)},
         capture_output=True,
         text=True,
@@ -101,7 +103,7 @@ else:
     assert result.returncode == 0, result.stderr
     assert "never-print-this-value" not in result.stdout + result.stderr
     record = json.loads(output.read_text())
-    assert record["vnc"] == "desktop" and record["kvm"] == "false"
+    assert record["vnc"] == "desktop" and record["kvm"] == expected_kvm
     assert record["args"][-3:] == ["desktop", "backend", "frontend"]
     assert "container" in record["args"]
     assert "--wait" in record["args"]

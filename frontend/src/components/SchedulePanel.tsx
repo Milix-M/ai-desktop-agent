@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { addSchedule, deleteSchedule, getSchedules } from "@/lib/api";
+import { addSchedule, ApiError, deleteSchedule, getSchedules } from "@/lib/api";
 import type { ScheduleEnvironmentKind, TaskSchedule } from "@/lib/types";
 
 const intervals = new Map([[0, "1回のみ"], [86400, "24時間ごと"], [604800, "7日ごと"]]);
@@ -16,6 +16,7 @@ interface Props {
 
 export default function SchedulePanel({ vmId, onSelectTask }: Props) {
   const attempt = useRef<{ payload: string; id: string } | null>(null);
+  const listRequest = useRef<AbortController | null>(null);
   const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState<Target>(vmId ? "existing" : "container");
   const targetId = target === "existing" ? vmId : null;
@@ -30,6 +31,7 @@ export default function SchedulePanel({ vmId, onSelectTask }: Props) {
 
   useEffect(() => {
     const controller = new AbortController();
+    listRequest.current = controller;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
@@ -51,24 +53,29 @@ export default function SchedulePanel({ vmId, onSelectTask }: Props) {
   async function save(event: FormEvent) {
     event.preventDefault();
     if (busy || (!targetId && !targetKind)) return;
-    const runAt = new Date(when).getTime();
-    if (!Number.isFinite(runAt) || runAt <= Date.now()) {
+    const runAt = Math.floor(new Date(when).getTime() / 1000);
+    const payload = JSON.stringify([targetId, targetKind, instruction.trim(), runAt, interval]);
+    // Replaying an accepted request is valid even after it has already run.
+    if (!Number.isFinite(runAt) || (attempt.current?.payload !== payload && runAt <= Date.now() / 1000)) {
       setError("未来の日時を指定してください");
       return;
     }
     setBusy(true);
     setError("");
     try {
-      const payload = JSON.stringify([targetId, targetKind, instruction.trim(), runAt, interval]);
       if (attempt.current?.payload !== payload) {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         attempt.current = { payload, id: Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("") };
       }
-      await addSchedule(targetId, instruction.trim(), Math.floor(runAt / 1000), interval, attempt.current.id, targetKind);
+      const accepted = await addSchedule(targetId, instruction.trim(), runAt, interval, attempt.current.id, targetKind);
+      listRequest.current?.abort();
+      setRows(previous => [...previous.filter(row => row.id !== accepted.id), accepted].sort((a, b) =>
+        (a.next_run ?? Number.MAX_SAFE_INTEGER) - (b.next_run ?? Number.MAX_SAFE_INTEGER) || b.run_at - a.run_at));
       attempt.current = null;
       setInstruction("");
       setWhen("");
     } catch (e) {
+      if (e instanceof ApiError && e.status === 410) attempt.current = null;
       setError(String(e));
     } finally {
       setBusy(false);
@@ -81,6 +88,8 @@ export default function SchedulePanel({ vmId, onSelectTask }: Props) {
     setError("");
     try {
       await deleteSchedule(id);
+      listRequest.current?.abort();
+      setRows(previous => previous.filter(row => row.id !== id));
     } catch (e) {
       setError(String(e));
     } finally {
