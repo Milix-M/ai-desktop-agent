@@ -1051,3 +1051,28 @@ async def test_plan_budget_and_truncated_json(provider_retry_sleep, model, expli
         assert [call.kwargs["max_completion_tokens"] for call in send.await_args_list] == expected
     finally:
         await provider.aclose()
+
+
+async def test_compatible_endpoint_uses_its_own_uncalibrated_limit(provider_retry_sleep):
+    from ai_desktop_agent.agent.llm.openai_compat_provider import _SCHEMA_DECOMPOSE
+
+    provider = OpenAICompatProvider(
+        model="gpt-6.2-sol", api_key="test-key", base_url="http://localhost:8000/v1"
+    )
+    truncated = TestEmptyRetry._resp("")
+    truncated.choices[0].finish_reason = "length"
+    success = TestEmptyRetry._resp('{"subtasks":[]}')
+    send = AsyncMock(side_effect=[truncated, success, success, success])
+    provider._client.chat.completions.create = send
+    try:
+        await provider._call("plan", _SCHEMA_DECOMPOSE)
+        await provider._call("another plan", _SCHEMA_DECOMPOSE)
+        await provider._call("ordinary action")
+        assert [call.kwargs["max_tokens"] for call in send.await_args_list] == [
+            1500,
+            3000,
+            3000,
+            1500,
+        ]
+    finally:
+        await provider.aclose()
