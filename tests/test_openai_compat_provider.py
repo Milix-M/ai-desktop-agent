@@ -1027,3 +1027,20 @@ class TestEmptyRetry:
             await provider._call("prompt")
         assert provider._client.chat.completions.create.call_count == 3
         assert [call.args for call in provider_retry_sleep.await_args_list] == [(1.5,), (3.0,)]
+
+
+@pytest.mark.parametrize("explicit, expected", [(None, [6000, 12000]), (900, [900, 900])])
+async def test_plan_budget_and_truncated_json(provider_retry_sleep, explicit, expected):
+    from ai_desktop_agent.agent.llm.openai_compat_provider import _SCHEMA_DECOMPOSE
+
+    provider = OpenAICompatProvider(model="gpt-6.2-sol", api_key="test-key", max_tokens=explicit)
+    partial = TestEmptyRetry._resp('{"subtasks":')
+    partial.choices[0].finish_reason = "length"
+    complete = TestEmptyRetry._resp('{"subtasks":[]}')
+    send = AsyncMock(side_effect=[partial, complete])
+    provider._client.chat.completions.create = send
+    try:
+        assert await provider._call("plan", _SCHEMA_DECOMPOSE) == {"subtasks": []}
+        assert [call.kwargs["max_completion_tokens"] for call in send.await_args_list] == expected
+    finally:
+        await provider.aclose()

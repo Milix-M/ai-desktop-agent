@@ -628,7 +628,7 @@ class OpenAICompatProvider(LLMProvider):
         self,
         model: str = "gpt-4o",
         api_key: str | None = None,
-        max_tokens: int = 1500,
+        max_tokens: int | None = None,
         temperature: float = 0.0,
         base_url: str | None = None,
         default_headers: dict[str, str] | None = None,
@@ -636,7 +636,8 @@ class OpenAICompatProvider(LLMProvider):
         timeout: float = 120.0,
     ) -> None:
         self._model = model
-        self._max_tokens = max_tokens
+        self._max_tokens = 1500 if max_tokens is None else max_tokens
+        self._explicit_limit = max_tokens is not None
         self._temperature = temperature
         # 会話単位ID（OpenCode Go の x-opencode-session 用）。
         # タスクごとに TaskSession が設定する。
@@ -1126,6 +1127,16 @@ ID: {subtask.id}
 
         max_retries = 3
         empty_count = 0
+        operation = json_schema["name"] if json_schema else "json"
+        completion_limit = self._max_tokens
+        if (
+            self._completion_limit_only
+            and not self._explicit_limit
+            and operation in {_SCHEMA_INITIAL["name"], _SCHEMA_DECOMPOSE["name"]}
+        ):
+            # A plan contains several descriptions and acceptance criteria, plus model reasoning.
+            completion_limit = 6000
+        retry_ceiling = self._max_tokens if self._explicit_limit else completion_limit * 4
         for attempt in range(max_retries):
             try:
                 kwargs: dict[str, Any] = {
@@ -1144,7 +1155,7 @@ ID: {subtask.id}
                     ],
                 }
                 if self._completion_limit_only:
-                    kwargs["max_completion_tokens"] = self._max_tokens
+                    kwargs["max_completion_tokens"] = completion_limit
                 else:
                     kwargs.update(max_tokens=self._max_tokens, temperature=self._temperature)
                 if use_schema:
@@ -1166,8 +1177,25 @@ ID: {subtask.id}
                     self._record_usage(response)
                     if budget is not None:
                         budget.record_usage(getattr(response, "usage", None))
-                text = response.choices[0].message.content or ""
-                if not text:
+                choice = response.choices[0]
+                text = choice.message.content or ""
+                reason = getattr(choice, "finish_reason", None)
+                if reason == "length" or not text:
+                    usage = getattr(response, "usage", None)
+                    details = getattr(usage, "completion_tokens_details", None)
+                    logger.warning(
+                        "Incomplete model response: operation=%s finish_reason=%s "
+                        "limit=%s completion_tokens=%s reasoning_tokens=%s",
+                        operation,
+                        reason,
+                        completion_limit,
+                        getattr(usage, "completion_tokens", None),
+                        getattr(details, "reasoning_tokens", None),
+                    )
+                    if reason == "length":
+                        if self._completion_limit_only:
+                            completion_limit = min(completion_limit * 2, retry_ceiling)
+                        raise ValueError("モデルが出力上限に到達しました")
                     empty_count += 1
                     raise ValueError("応答が空です")
 
@@ -1185,9 +1213,7 @@ ID: {subtask.id}
                 if attempt == max_retries - 1:
                     if empty_count >= max_retries:
                         raise ModelResponseError(
-                            "応答が空です（空応答が連続）。モデルが画像付き"
-                            "structured outputに対応していない可能性があります。"
-                            "LLM_MODEL の変更を検討してください"
+                            "応答が空です（空応答が連続）。終了理由は診断ログを確認してください"
                         ) from e
                     raise ModelResponseError(str(e)) from e
                 # 一時不調の可能性があるため待ってから再試行する
