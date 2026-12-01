@@ -141,14 +141,14 @@ class TestOpenAICompatProvider:
         "model",
         ["gpt-5", "gpt-5-mini", "gpt-5.4", "gpt-5.4-2026-03-05", "gpt-6.2-sol", "gpt-6-luna"],
     )
-    async def test_sends_supported_completion_limit(self, model):
+    async def test_omits_default_completion_limit(self, model):
         provider = OpenAICompatProvider(model=model, api_key="test-key")
         try:
             send = AsyncMock(return_value=self._make_mock_response({"ok": True}))
             provider._client.chat.completions.create = send
             await provider._call("ok")
             args = send.await_args.kwargs
-            assert args["max_completion_tokens"] == provider._max_tokens
+            assert "max_completion_tokens" not in args
             assert "temperature" not in args and "max_tokens" not in args
         finally:
             await provider.aclose()
@@ -1030,49 +1030,28 @@ class TestEmptyRetry:
 
 
 @pytest.mark.parametrize(
-    "model, explicit, expected",
-    [
-        ("gpt-6.2-sol", None, [3000, 6000]),
-        ("gpt-6.2-sol", 900, [900, 900]),
-        ("gpt-5", None, [1500, 3000]),
-    ],
+    "base_url, field", [(None, "max_completion_tokens"), ("http://localhost:8000/v1", "max_tokens")]
 )
-async def test_plan_budget_and_truncated_json(provider_retry_sleep, model, explicit, expected):
-    from ai_desktop_agent.agent.llm.openai_compat_provider import _SCHEMA_DECOMPOSE
-
-    provider = OpenAICompatProvider(model=model, api_key="test-key", max_tokens=explicit)
-    partial = TestEmptyRetry._resp('{"subtasks":')
-    partial.choices[0].finish_reason = "length"
-    complete = TestEmptyRetry._resp('{"subtasks":[]}')
-    send = AsyncMock(side_effect=[partial, complete])
-    provider._client.chat.completions.create = send
-    try:
-        assert await provider._call("plan", _SCHEMA_DECOMPOSE) == {"subtasks": []}
-        assert [call.kwargs["max_completion_tokens"] for call in send.await_args_list] == expected
-    finally:
-        await provider.aclose()
-
-
-async def test_compatible_endpoint_uses_its_own_uncalibrated_limit(provider_retry_sleep):
+@pytest.mark.parametrize("limit", [None, 900])
+async def test_only_explicit_limit_sent_even_after_truncation(
+    provider_retry_sleep, base_url, field, limit
+):
     from ai_desktop_agent.agent.llm.openai_compat_provider import _SCHEMA_DECOMPOSE
 
     provider = OpenAICompatProvider(
-        model="gpt-6.2-sol", api_key="test-key", base_url="http://localhost:8000/v1"
+        model="gpt-6.2-sol", api_key="test-key", max_tokens=limit, base_url=base_url
     )
-    truncated = TestEmptyRetry._resp("")
+    truncated = TestEmptyRetry._resp('{"subtasks":')
     truncated.choices[0].finish_reason = "length"
-    success = TestEmptyRetry._resp('{"subtasks":[]}')
-    send = AsyncMock(side_effect=[truncated, success, success, success])
+    send = AsyncMock(side_effect=[truncated, TestEmptyRetry._resp('{"subtasks":[]}')])
     provider._client.chat.completions.create = send
     try:
-        await provider._call("plan", _SCHEMA_DECOMPOSE)
-        await provider._call("another plan", _SCHEMA_DECOMPOSE)
-        await provider._call("ordinary action")
-        assert [call.kwargs["max_tokens"] for call in send.await_args_list] == [
-            1500,
-            3000,
-            3000,
-            1500,
-        ]
+        assert await provider._call("plan", _SCHEMA_DECOMPOSE) == {"subtasks": []}
+        assert send.await_count == 2
+        for call in send.await_args_list:
+            limits = {
+                k: v for k, v in call.kwargs.items() if k in {"max_tokens", "max_completion_tokens"}
+            }
+            assert limits == ({} if limit is None else {field: limit})
     finally:
         await provider.aclose()

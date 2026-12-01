@@ -636,9 +636,7 @@ class OpenAICompatProvider(LLMProvider):
         timeout: float = 120.0,
     ) -> None:
         self._model = model
-        self._max_tokens = 1500 if max_tokens is None else max_tokens
-        self._explicit_limit = max_tokens is not None
-        self._successful_plan_limits: dict[str, int] = {}
+        self._max_tokens = max_tokens
         self._temperature = temperature
         # 会話単位ID（OpenCode Go の x-opencode-session 用）。
         # タスクごとに TaskSession が設定する。
@@ -1129,19 +1127,6 @@ ID: {subtask.id}
         max_retries = 3
         empty_count = 0
         operation = json_schema["name"] if json_schema else "json"
-        completion_limit = self._max_tokens
-        planning = operation in {_SCHEMA_INITIAL["name"], _SCHEMA_DECOMPOSE["name"]}
-        if (
-            self._completion_limit_only
-            and self._model == "gpt-6.2-sol"
-            and not self._explicit_limit
-            and planning
-        ):
-            # Smallest tested cap that returned complete plans across the calibration cases.
-            completion_limit = 3000
-        retry_ceiling = self._max_tokens if self._explicit_limit else completion_limit * 4
-        completion_limit = self._successful_plan_limits.get(operation, completion_limit)
-        starting_limit = completion_limit
         for attempt in range(max_retries):
             try:
                 kwargs: dict[str, Any] = {
@@ -1159,10 +1144,11 @@ ID: {subtask.id}
                         },
                     ],
                 }
-                if self._completion_limit_only:
-                    kwargs["max_completion_tokens"] = completion_limit
-                else:
-                    kwargs.update(max_tokens=completion_limit, temperature=self._temperature)
+                if self._max_tokens is not None:
+                    field = "max_completion_tokens" if self._completion_limit_only else "max_tokens"
+                    kwargs[field] = self._max_tokens
+                if not self._completion_limit_only:
+                    kwargs["temperature"] = self._temperature
                 if use_schema:
                     kwargs["response_format"] = {
                         "type": "json_schema",
@@ -1193,20 +1179,16 @@ ID: {subtask.id}
                         "limit=%s completion_tokens=%s reasoning_tokens=%s",
                         operation,
                         reason,
-                        completion_limit,
+                        self._max_tokens,
                         getattr(usage, "completion_tokens", None),
                         getattr(details, "reasoning_tokens", None),
                     )
                     if reason == "length":
-                        completion_limit = min(completion_limit * 2, retry_ceiling)
                         raise ValueError("モデルが出力上限に到達しました")
                     empty_count += 1
                     raise ValueError("応答が空です")
 
-                parsed = redact_data(self._parse_json(text))
-                if planning and completion_limit > starting_limit:
-                    self._successful_plan_limits[operation] = completion_limit
-                return parsed
+                return redact_data(self._parse_json(text))
 
             except TaskLimitError:
                 raise
