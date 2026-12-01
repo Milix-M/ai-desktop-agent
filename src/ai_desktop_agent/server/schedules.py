@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from ai_desktop_agent.privacy import redact
 from ai_desktop_agent.server.submissions import key_digest
+from ai_desktop_agent.server.vm_locks import AsyncKeyedLocks
 from ai_desktop_agent.server.vm_pool import ID_PREFIX
 from ai_desktop_agent.server.workspaces import IDENTIFIER_PATTERN
 from ai_desktop_agent.vm.async_io import run_display_call
@@ -82,7 +83,7 @@ class Scheduler:
         self.retire = retire
         self.submit = submit
         self.path = (root or Path(os.environ.get("DATA_DIR", "./data"))) / "schedules" / "tasks.db"
-        self.dispatch_lock = asyncio.Lock()
+        self.dispatch_locks = AsyncKeyedLocks()
 
     def initialize(self):
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -102,6 +103,7 @@ class Scheduler:
                 db.execute(f"INSERT INTO schedules ({fields}) SELECT {fields} FROM fixed_schedules")
                 db.execute("DROP TABLE fixed_schedules")
             db.execute("CREATE INDEX IF NOT EXISTS schedules_due ON schedules(next_run,id)")
+            db.execute("CREATE TABLE IF NOT EXISTS cancelled_schedules (id TEXT PRIMARY KEY)")
             db.execute("""CREATE TABLE IF NOT EXISTS disposable_runs (
                 token TEXT PRIMARY KEY, vm_id TEXT UNIQUE NOT NULL, schedule_id TEXT NOT NULL,
                 due INTEGER NOT NULL, instance_id TEXT, UNIQUE(schedule_id,due))""")
@@ -168,6 +170,8 @@ class Scheduler:
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM cancelled_schedules WHERE id=?", (item.id,)).fetchone():
+                raise HTTPException(410, "この予約は削除されています")
             row = conn.execute("SELECT * FROM schedules WHERE id=?", (item.id,)).fetchone()
             if row:
                 existing = Schedule(**row)
@@ -204,9 +208,18 @@ class Scheduler:
         )
         return [Schedule(**row) for row in rows]
 
+    def _remove(self, schedule_id: str):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            # Keep only the accepted ID so a late POST cannot restore a cancelled instruction.
+            db.execute(
+                "INSERT OR IGNORE INTO cancelled_schedules SELECT id FROM schedules WHERE id=?",
+                (schedule_id,),
+            )
+            db.execute("DELETE FROM schedules WHERE id=?", (schedule_id,))
+
     async def remove(self, schedule_id: str):
-        async with self.dispatch_lock:
-            await run_display_call(self._query, "DELETE FROM schedules WHERE id=?", (schedule_id,))
+        async with self.dispatch_locks.hold(schedule_id):
+            await run_display_call(self._remove, schedule_id)
 
     async def dispatch_due(self):
         rows = await run_display_call(
@@ -215,7 +228,7 @@ class Scheduler:
             (int(time.time()),),
         )
         for row in rows:
-            async with self.dispatch_lock:
+            async with self.dispatch_locks.hold(row["id"]):
                 current = await run_display_call(
                     self._query,
                     "SELECT * FROM schedules WHERE id=? AND next_run<=?",

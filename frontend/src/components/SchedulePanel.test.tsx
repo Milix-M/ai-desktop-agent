@@ -2,7 +2,84 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import SchedulePanel from "./SchedulePanel";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function fillSchedule(when: string) {
+  fireEvent.change(screen.getByLabelText("指示"), { target: { value: "日次集計" } });
+  fireEvent.change(screen.getByLabelText(/開始日時/), { target: { value: when } });
+  return screen.getByRole("button", { name: "予約する" });
+}
+
+it("can confirm an earlier submission after its due time without accepting a new past-due schedule", async () => {
+  const when = "2099-03-10T09:30";
+  const due = new Date(when).getTime();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(due - 60_000);
+  const submissions: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method !== "POST") return Response.json([]);
+    const payload = JSON.parse(String(init.body));
+    submissions.push(payload);
+    if (submissions.length === 1) throw new Error("受付応答を受信できませんでした");
+    return Response.json({ ...payload, id: payload.request_id, next_run: null, last_error: null, last_task_id: "task-1" });
+  }));
+  render(<SchedulePanel vmId="desk" onSelectTask={vi.fn()} />);
+  const save = fillSchedule(when);
+  fireEvent.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent("受付応答を受信できませんでした");
+  clock.mockReturnValue(due + 60_000);
+  fireEvent.change(screen.getByLabelText("指示"), { target: { value: "別の指示" } });
+  fireEvent.click(save);
+  expect(screen.getByRole("alert")).toHaveTextContent("未来の日時を指定してください");
+  expect(submissions).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText("指示"), { target: { value: "日次集計" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(screen.getByLabelText("指示")).toHaveValue(""));
+  expect(submissions).toEqual([submissions[0], submissions[0]]);
+});
+
+it("keeps acknowledged additions and deletions visible when the list refresh fails", async () => {
+  let reads = 0;
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      const payload = JSON.parse(String(init.body));
+      return Response.json({ ...payload, id: payload.request_id, next_run: payload.run_at, last_error: null, last_task_id: null });
+    }
+    if (init.method === "DELETE") return Response.json({ status: "deleted" });
+    if (++reads === 1) return Response.json([]);
+    throw new Error("一覧を更新できませんでした");
+  }));
+  render(<SchedulePanel vmId="desk" onSelectTask={vi.fn()} />);
+  fireEvent.click(fillSchedule("2099-03-10T09:30"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("一覧を更新できませんでした");
+  const remove = screen.getByRole("button", { name: "予約を削除" });
+  expect(screen.getByText("日次集計")).toBeVisible();
+  fireEvent.click(remove);
+  await waitFor(() => expect(remove).not.toBeInTheDocument());
+  expect(reads).toBeGreaterThanOrEqual(3);
+});
+
+it("allocates a fresh ID on deliberate resubmission after the previous reservation was deleted", async () => {
+  const ids: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method !== "POST") return Response.json([]);
+    const payload = JSON.parse(String(init.body));
+    ids.push(payload.request_id);
+    if (ids.length === 1) throw new Error("受付結果不明");
+    if (payload.request_id === ids[0]) return Response.json({ detail: "予約は削除済みです" }, { status: 410 });
+    return Response.json({ ...payload, id: payload.request_id, next_run: payload.run_at, last_error: null, last_task_id: null });
+  }));
+  render(<SchedulePanel vmId="desk" onSelectTask={vi.fn()} />);
+  const save = fillSchedule("2099-03-10T09:30");
+  fireEvent.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent("受付結果不明");
+  fireEvent.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent("予約は削除済みです");
+  fireEvent.click(save);
+  await waitFor(() => expect(screen.getByLabelText("指示")).toHaveValue(""));
+  expect(ids).toHaveLength(3);
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).not.toBe(ids[0]);
+});
 
 it("keeps the VM, local time and retry identity through submission and deletion", async () => {
   const submissions: Record<string, unknown>[] = [];
