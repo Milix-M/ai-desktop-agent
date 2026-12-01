@@ -235,7 +235,9 @@ def test_a_standard_data_bind_can_locate_an_unmounted_read_only_template(environ
         mount(tmp_path / "endpoints", "/vm/sockets"),
     ]
     pool.create_vm(kind="qemu")
-    assert str(root / "vm/desktop.qcow2") in client.containers.runs[0]["volumes"]
+    [template] = client.containers.runs[0]["mounts"]
+    assert template["Source"] == str(root / "vm/desktop.qcow2")
+    assert template["ReadOnly"]
 
 
 def test_an_explicit_host_iso_can_be_verified_through_its_actual_backend_mount(
