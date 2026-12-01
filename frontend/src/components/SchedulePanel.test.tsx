@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { TaskSchedule } from "@/lib/types";
 import SchedulePanel from "./SchedulePanel";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -56,6 +57,43 @@ it("keeps acknowledged additions and deletions visible when the list refresh fai
   fireEvent.click(remove);
   await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
   expect(remove).not.toBeInTheDocument();
+});
+
+it("replaces an already listed reservation in dispatch order when its replay reports completion", async () => {
+  const when = "2099-03-10T09:30";
+  const due = new Date(when).getTime() / 1000;
+  const base = { vm_id: "desk", interval: 0, last_task_id: null, last_error: null };
+  const others = [
+    { ...base, id: "later", instruction: "明日の予約", run_at: due + 86400, next_run: due + 86400 },
+    { ...base, id: "old", instruction: "昨日の予約", run_at: due - 86400, next_run: null },
+  ];
+  let accepted: TaskSchedule | undefined;
+  let replayed = false;
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      const payload = JSON.parse(String(init.body));
+      if (!accepted) {
+        accepted = { ...base, id: payload.request_id, instruction: payload.instruction, run_at: due, next_run: due };
+        throw new Error("受付結果不明");
+      }
+      expect(payload.request_id).toBe(accepted.id);
+      replayed = true;
+      return Response.json({ ...accepted, next_run: null, last_task_id: "finished-task" });
+    }
+    if (replayed) throw new Error("一覧の更新に失敗");
+    return Response.json(accepted ? [accepted, ...others] : others);
+  }));
+  const select = vi.fn();
+  const { container } = render(<SchedulePanel vmId="desk" onSelectTask={select} />);
+  const names = () => Array.from(container.querySelectorAll(".schedule-item strong"), node => node.textContent);
+  const save = fillSchedule(when);
+  fireEvent.click(save);
+  await waitFor(() => expect(names()).toEqual(["日次集計", "明日の予約", "昨日の予約"]));
+  fireEvent.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent("一覧の更新に失敗");
+  expect(names()).toEqual(["明日の予約", "日次集計", "昨日の予約"]);
+  fireEvent.click(screen.getByRole("button", { name: "前回のタスクを見る" }));
+  expect(select).toHaveBeenCalledWith("finished-task");
 });
 
 it("allocates a fresh ID on deliberate resubmission after the previous reservation was deleted", async () => {

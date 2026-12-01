@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import TaskResults from "./TaskResults";
@@ -56,6 +56,21 @@ test("a mismatched export can be retried and clipboard denial leaves the summary
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "再試行" }));
   expect(await screen.findByRole("link", { name: "JSONで保存" })).toBeVisible();
+});
+
+test("copy confirmation returns to the copy action after two seconds", async () => {
+  userEvent.setup();
+  vi.useFakeTimers();
+  try {
+    render(<TaskResults taskId="orders" outputs={initial} />);
+    const copy = screen.getByRole("button", { name: "要約をコピー" });
+    await act(async () => { fireEvent.click(copy); });
+    expect(copy).toHaveAccessibleName("コピーしました");
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(copy).toHaveAccessibleName("要約をコピー");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("leaving a task while its export loads discards the late response", async () => {
