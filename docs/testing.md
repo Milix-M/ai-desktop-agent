@@ -59,7 +59,7 @@ npm --prefix frontend audit --omit=dev
 
 ## CIの実行範囲を確認する
 
-[CI](../.github/workflows/ci.yml) は `develop` へのpush、`develop` 宛てのPR、毎週火曜06:17（JST）に実行します。
+[CI](../.github/workflows/ci.yml) は `develop` へのpush、すべてのPR、毎週火曜06:17（JST）に実行します。
 
 | 対象 | 検査 |
 | --- | --- |
