@@ -11,6 +11,7 @@ RUN : "$PACKAGE_REFRESH" && apt-get update && apt-get upgrade -y --no-install-re
     dosfstools \
     mtools \
     e2fsprogs \
+    adb \
     netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
 
@@ -25,7 +26,7 @@ ENV ANDROID_ISO=/android/boot.iso \
     ANDROID_VNC_PORT=5900
 
 EXPOSE 5900
-HEALTHCHECK --interval=10s --retries=10 --timeout=3s --start-period=120s \
-    CMD nc -z localhost 5900 || exit 1
+HEALTHCHECK --interval=10s --retries=3 --timeout=5s --start-period=10m \
+    CMD ["/entrypoint.sh", "healthcheck"]
 
 ENTRYPOINT ["/entrypoint.sh"]

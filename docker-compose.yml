@@ -191,11 +191,6 @@ services:
       # APK持ち込み（なければUSBなし。取得は ./scripts/fetch-apks.sh）
       - ./android/apks:/android/apks:ro
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 5900 || exit 1"]
-      interval: 10s
-      retries: 10
-      start_period: 180s
 
 networks:
   default: {}

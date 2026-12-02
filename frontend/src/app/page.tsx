@@ -11,6 +11,7 @@ import VMControls from "@/components/VMControls";
 import VmTabs from "@/components/VmTabs";
 import CollapsibleSection from "@/components/CollapsibleSection";
 import TaskHistory from "@/components/TaskHistory";
+import TaskResults from "@/components/TaskResults";
 import LogPanel from "@/components/LogPanel";
 import ConnectionPanel from "@/components/ConnectionPanel";
 import AuthGate from "@/components/AuthGate";
@@ -56,7 +57,6 @@ interface VmView {
   subtaskCount: number;
   subtasks: SubtaskInfo[];
   logs: LogEntry[];
-  result?: TaskOutput[];
   manualInput?: ManualInputRequest | null;
 }
 
@@ -123,7 +123,9 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     vmId: submission.current?.vmId ?? null, taskId: null,
   }));
   const { vmId: selectedVmId, taskId: selectedTaskId } = selection;
-  const [historyView, setHistoryView] = useState<{ taskId: string; vmId: string | null; view: VmView } | null>(null);
+  const [historyView, setHistoryView] = useState<{
+    taskId: string; vmId: string | null; updatedAt: number; result?: TaskOutput[]; view: VmView;
+  } | null>(null);
   const [vms, setVms] = useState<VmInfo[]>([]);
   const [creatingVm, setCreatingVm] = useState(false);
   const [vncReset, setVncReset] = useState(0);
@@ -191,9 +193,9 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   const selectedVm = vms.find((v) => v.id === selectedVmId) ??
     (selectedVmId === null ? vms[0] ?? null : null);
   const liveView = vmViews[selectedVmId ?? "__none__"] ?? EMPTY_VIEW;
-  const view = selectedTaskId && historyView && (historyView.vmId === null || historyView.vmId === selectedVmId)
-    ? historyView.view
-    : liveView;
+  const selectedHistory = historyView && historyView.taskId === selectedTaskId &&
+    (historyView.vmId === null || historyView.vmId === selectedVmId) ? historyView : null;
+  const view = selectedHistory?.view ?? liveView;
   const { state, subtaskIndex, subtaskCount, subtasks, logs } = view;
 
   const showTaskDetail = useCallback(
@@ -270,13 +272,14 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
         setHistoryView({
           taskId,
           vmId,
+          updatedAt: detail.updated_at,
+          result: detail.result,
           view: {
             state: detail.state,
             subtaskCount: detail.subtasks.length,
             subtaskIndex: detail.current_subtask_index,
             subtasks: detail.subtasks.map((s) => ({ id: s.id, description: s.description })),
             logs: entries,
-            result: detail.result,
           },
         });
       } catch (error) {
@@ -827,11 +830,9 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
             }}
           />
 
-          {view.result && view.result.length > 0 && (
-            <section className="section task-result">
-              <h2>実行結果</h2>
-              {view.result.map((output, index) => <p key={index}>{output.summary}</p>)}
-            </section>
+          {selectedHistory?.result && selectedHistory.result.length > 0 && (
+            <TaskResults key={`${selectedHistory.taskId}:${selectedHistory.updatedAt}`}
+              taskId={selectedHistory.taskId} outputs={selectedHistory.result} />
           )}
           <LogPanel entries={logs} />
         </div>

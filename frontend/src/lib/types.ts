@@ -147,7 +147,7 @@ export interface TaskAction {
 
 export interface TaskOutput {
   summary: string;
-  data: Record<string, unknown> | null;
+  data?: Record<string, unknown> | null;
 }
 
 export interface TaskDetail extends TaskHistoryItem {

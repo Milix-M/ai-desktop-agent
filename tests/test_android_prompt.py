@@ -24,7 +24,8 @@ class TestSystemPrompt:
         assert "Android 端末" in prompt
         assert "Alt+F2" in prompt  # 禁止事項として言及
         assert "Quickstep" in prompt  # ホーム選択の案内
-        assert "512, 730" in prompt  # ナビゲーションバーのタップ座標
+        assert "512, 730" not in prompt
+        assert "現在の画像" in prompt
 
 
 class TestSessionPlatform:

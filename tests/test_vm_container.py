@@ -532,6 +532,7 @@ class TestAndroidCompose:
 
     def test_android_build_and_devices(self):
         android = self._compose_data()["services"]["android"]
+        assert "healthcheck" not in android  # Fixed and disposable guests use the same probe.
         build = android.get("build", {})
         assert build.get("context") == "./android"
         devices = android.get("devices", [])
@@ -648,11 +649,10 @@ class TestAndroidDockerfile:
         assert "qemu-system-x86" in content
         assert "redroid" not in content.lower()
 
-    def test_no_adb_in_image(self):
-        """adbクライアントはandroidイメージに含めない（backend側に同梱。transportはhostfwd）。"""
+    def test_health_check_uses_guest_boot_probe(self):
         content = (self.ANDROID_DIR / "Dockerfile").read_text()
-        assert "android-tools-adb" not in content
-        assert "keep-awake" not in content
+        assert 'CMD ["/entrypoint.sh", "healthcheck"]' in content
+        assert "--start-period=10m" in content
 
     def test_default_memory_2048(self):
         """既定メモリは2GB（4GBではカーネル直起動が停滞する実測あり）。"""

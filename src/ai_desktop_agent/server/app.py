@@ -80,10 +80,11 @@ from ai_desktop_agent.server.vm_creations import (
     VmCreationService,
 )
 from ai_desktop_agent.server.vm_locks import AsyncKeyedLocks
-from ai_desktop_agent.server.vm_pool import KIND_CONTAINER, VmPool
+from ai_desktop_agent.server.vm_pool import KIND_ANDROID, KIND_CONTAINER, VmInfo, VmPool
 from ai_desktop_agent.server.webhook import TaskWebhook, open_task_webhook
 from ai_desktop_agent.server.websocket_io import close_websocket
 from ai_desktop_agent.server.workspaces import IDENTIFIER_PATTERN
+from ai_desktop_agent.vm.adb_display import AdbDisplay
 from ai_desktop_agent.vm.async_io import (
     VmCreationBusyError,
     run_display_call,
@@ -332,6 +333,10 @@ async def vnc_stream(ws: WebSocket, vm_id: str):
         await ws.close(1008)
         return
 
+    if vm.id == ADB_DEVICE_ID:
+        await ws.close(1008)
+        return
+
     def input_authority():
         for session in _sessions.values():
             if (
@@ -502,6 +507,11 @@ class TaskDetail(TaskSummary):
     created_at: float = 0.0
     execution_limits: dict = {}
     execution_usage: dict = {}
+
+
+class TaskResultExport(BaseModel):
+    task_id: str
+    result: list[TaskOutput]
 
 
 def _to_summary(d: dict) -> TaskSummary:
@@ -842,6 +852,21 @@ def _check_task_replacement(sessions):
         )
 
 
+ADB_DEVICE_ID = "and-adb"
+
+
+def _attached_device():
+    if os.environ.get("ANDROID_ADB_SERIAL"):
+        return VmInfo(
+            id=ADB_DEVICE_ID,
+            name="Android (ADB)",
+            status="running",
+            managed=False,
+            kind=KIND_ANDROID,
+        )
+    return None
+
+
 def _default_vm_id() -> str:
     vm = get_pool().default_vm()
     if vm is None:
@@ -864,6 +889,8 @@ def _resolve_vm(vm_id: str | None, *, require_ready: bool = True):
 def _resolve_named_vm(pool, vm_id: str, *, require_ready: bool):
     from fastapi import HTTPException
 
+    if vm_id == ADB_DEVICE_ID and (device := _attached_device()):
+        return device
     vm = pool.get_vm(vm_id)
     if vm is None:
         raise HTTPException(status_code=404, detail=f"vm not found: {vm_id}")
@@ -884,15 +911,21 @@ def _resolve_named_vm(pool, vm_id: str, *, require_ready: bool):
 
 
 def _connect_vm_display(vm):
-    """環境へのVNC接続を作る（Android-x86もQEMU/VNCのため同一）。"""
+    """対象環境に設定された画面操作バックエンドに接続する。"""
     from fastapi import HTTPException
 
+    transport = "VNC"
     try:
+        if vm.id == ADB_DEVICE_ID and (serial := os.environ.get("ANDROID_ADB_SERIAL")):
+            transport = "ADB"
+            device = AdbDisplay(serial)
+            device.connect()
+            return device
         display = VNCClient()
         display.connect(vm.vnc_host or "vm", 5900)
         return display
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"環境へのVNC接続に失敗: {e}") from e
+        raise HTTPException(status_code=502, detail=f"{transport}接続に失敗: {e}") from e
 
 
 @app.get("/vms", response_model=list[VmInfoModel])
@@ -903,9 +936,12 @@ async def list_vms() -> list[VmInfoModel]:
     try:
         await run_vm_call(get_pool().isolate_environments)
         enabled = os.environ.get("CUA_DRIVER_ENABLED", "").lower() == "true"
+        environments = await run_vm_call(get_pool().list_vms)
+        if device := _attached_device():
+            environments = [*environments, device]
         return [
             VmInfoModel(**v.to_dict(), workspace_tools=enabled and v.kind == KIND_CONTAINER)
-            for v in await run_vm_call(get_pool().list_vms)
+            for v in environments
         ]
     except DockerUnavailableError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
@@ -1122,14 +1158,29 @@ async def list_tasks(limit: int = Query(default=20, ge=1, le=1000)) -> list[Task
     return [_to_summary(record) for record in records]
 
 
+def _load_task_record(task_id: str) -> TaskRecord:
+    rec = get_store().load(task_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    return rec
+
+
+@app.get("/tasks/{task_id}/result.json", response_model=TaskResultExport)
+def export_task_result(task_id: str) -> Response:
+    """保存済みの実行結果を UTF-8 の JSON ファイルとして返す。"""
+    rec = _load_task_record(task_id)
+    document = TaskResultExport(task_id=rec.id, result=rec.result)
+    return Response(
+        content=document.model_dump_json(indent=2) + "\n",
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="result-{rec.id}.json"'},
+    )
+
+
 @app.get("/tasks/{task_id}", response_model=TaskDetail)
 async def get_task(task_id: str) -> TaskDetail:
     """タスク詳細（操作履歴つき）を返す。リロード後のログ復元用。"""
-    from fastapi import HTTPException
-
-    rec = await asyncio.to_thread(get_store().load, task_id)
-    if rec is None:
-        raise HTTPException(status_code=404, detail="task not found")
+    rec = await asyncio.to_thread(_load_task_record, task_id)
     d = rec.to_dict()
     summary = _to_summary(d)
     return TaskDetail(

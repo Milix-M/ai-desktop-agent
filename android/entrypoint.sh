@@ -47,6 +47,29 @@ ALLOW_TCG_VM="${ALLOW_TCG_VM:-false}"
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
+DIRECT_BOOT=false
+if [[ -f "$ANDROID_KERNEL" && -f "$ANDROID_INITRD" ]]; then
+    DIRECT_BOOT=true
+fi
+NETWORK_ARGS="ADB_TCP=$ANDROID_ADB_TCP VIRT_WIFI=$ANDROID_VIRT_WIFI"
+
+if [[ "${1:-}" == healthcheck ]]; then
+    nc -z 127.0.0.1 "$ANDROID_VNC_PORT"
+    # ISO menus and manually configured networking must stay reachable through VNC.
+    cmdline=" ${ANDROID_APPEND:-$NETWORK_ARGS} "
+    if [[ "$DIRECT_BOOT" == true && "$ANDROID_ADB_FORWARD" == 1 &&
+          "$cmdline" == *" ADB_TCP=1 "* && "$cmdline" == *" VIRT_WIFI=0 "* ]]; then
+        # Use a private Unix socket for the probe's adb server. The backend keeps
+        # its own transport for provisioning and this probe only reads a property.
+        export ADB_SERVER_SOCKET=localfilesystem:/run/android-health-adb.sock
+        serial="127.0.0.1:$ANDROID_ADB_PORT"
+        adb connect "$serial" >/dev/null
+        boot_completed=$(adb -s "$serial" shell getprop sys.boot_completed)
+        [[ "$boot_completed" == 1 ]]
+    fi
+    exit 0
+fi
+
 if [ ! -f "$ANDROID_ISO" ]; then
     log "ERROR: Android ISO がありません: $ANDROID_ISO"
     log "ERROR: android/README.md の手順でISOを取得してください"
@@ -104,7 +127,7 @@ fi
 BOOT_ARGS=()
 DATA_DRIVE=()
 USB_DRIVE=()
-if [ -f "$ANDROID_KERNEL" ] && [ -f "$ANDROID_INITRD" ]; then
+if [[ "$DIRECT_BOOT" == true ]]; then
     # カーネル直起動: grubメニューを経由せずLive相当で起動する（約2分でGUI）
     # -append 既定は isolinux.cfg の `nosetup` エントリと同一
     # （`root=/dev/ram0 quiet SRC= DATA= SETUPWIZARD=0`）。
@@ -128,10 +151,10 @@ if [ -f "$ANDROID_KERNEL" ] && [ -f "$ANDROID_INITRD" ]; then
     # ADB_TCP=1 を -append で渡す。initrdパッチが拾って default.prop に
     # service.adb.tcp.port=5555 / ro.adb.secure=0 を追記し、同梱なし/VNCなしで
     # ゲストadbdをTCP listenさせる。全文上書き(ANDROID_APPEND)時は呼び出し側で含めること。
-    APPEND_DEFAULT="root=/dev/ram0 quiet SRC= DATA= SETUPWIZARD=0 ADB_TCP=$ANDROID_ADB_TCP VIRT_WIFI=$ANDROID_VIRT_WIFI"
+    APPEND_DEFAULT="root=/dev/ram0 quiet SRC= DATA= SETUPWIZARD=0 $NETWORK_ARGS"
     if [ -f "$DATA_FILE" ]; then
         log "Persistent data disk: $DATA_FILE (DATA=vda)"
-        APPEND_DEFAULT="root=/dev/ram0 quiet SRC= DATA=vda SETUPWIZARD=0 ADB_TCP=$ANDROID_ADB_TCP VIRT_WIFI=$ANDROID_VIRT_WIFI"
+        APPEND_DEFAULT="root=/dev/ram0 quiet SRC= DATA=vda SETUPWIZARD=0 $NETWORK_ARGS"
         DATA_DRIVE=(-drive "file=$DATA_FILE,if=virtio,format=raw")
     fi
     BOOT_ARGS=(
