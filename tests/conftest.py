@@ -36,7 +36,13 @@ def session_retry_sleep(monkeypatch):
 def executor_sleep(monkeypatch):
     from ai_desktop_agent.actions import executor
 
-    return _record_module_sleeps(monkeypatch, executor)
+    sleep = _record_module_sleeps(monkeypatch, executor)
+
+    def elapsed():
+        return sum(call.args[0] for call in sleep.await_args_list)
+
+    monkeypatch.setattr(executor, "time", SimpleNamespace(monotonic=elapsed))
+    return sleep
 
 
 @pytest.fixture
