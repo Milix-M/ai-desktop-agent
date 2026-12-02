@@ -91,6 +91,7 @@ class CreationProject:
     def targets(self, vm_id):
         return self.client.containers.list(
             all=True,
+            sparse=True,
             filters={"label": [f"{LABEL_PROJECT}={self.project}", f"{LABEL_VM_ID}={vm_id}"]},
         )
 
