@@ -894,3 +894,18 @@ body {
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+
+.schedule-nav, .schedule-manager a { color: var(--accent); }
+.schedule-nav { white-space: nowrap; align-self: center; margin-left: auto; }
+.schedule-manager { height: 100dvh; overflow-y: auto; padding: 24px max(20px, calc((100vw - 1080px) / 2)); }
+.schedule-manager header { display: flex; align-items: center; gap: 16px; }
+.schedule-manager h1 { margin: 30px 0 20px; }
+.schedule-manager h2 { font-size: 1.15rem; margin-bottom: 12px; }
+.schedule-manager .schedule-panel { display: grid; grid-template-columns: minmax(260px, 2fr) minmax(300px, 3fr); gap: 20px; align-items: start; }
+.schedule-manager form, .schedule-manager .schedule-list { border: 1px solid var(--border); border-radius: 10px; padding: 20px; background: var(--panel); }
+.schedule-manager .schedule-panel [role="alert"] { grid-column: 1 / -1; grid-row: auto; color: var(--error); }
+.schedule-manager .schedule-list { grid-column: 2; grid-row: 1; }
+.schedule-manager .controls { flex-wrap: wrap; }
+@media (max-width: 680px) {
+  .schedule-manager .schedule-panel { display: flex; flex-direction: column; align-items: stretch; }
+}

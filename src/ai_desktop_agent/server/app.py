@@ -58,6 +58,7 @@ from ai_desktop_agent.server.schedules import (
     EnvironmentStartingError,
     Schedule,
     Scheduler,
+    UpdateSchedule,
 )
 from ai_desktop_agent.server.session import TaskSession, _drain_task
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
@@ -618,6 +619,11 @@ async def add_schedule(req: CreateSchedule):
 @app.get("/schedules", response_model=list[Schedule])
 async def list_schedules():
     return await app.state.scheduler.list_all()
+
+
+@app.put("/schedules/{schedule_id}", response_model=Schedule)
+async def update_schedule(schedule_id: str, req: UpdateSchedule):
+    return await app.state.scheduler.update(schedule_id, req)
 
 
 @app.delete("/schedules/{schedule_id}")

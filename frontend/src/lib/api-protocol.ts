@@ -105,7 +105,7 @@ function taskSchedule(value: unknown): value is TaskSchedule {
   return record(value) && identifier(value.id) &&
     ((identifier(value.vm_id) && value.vm_kind == null) ||
       (value.vm_id === null && (value.vm_kind === "container" || value.vm_kind === "qemu" || value.vm_kind === "android"))) &&
-    text(value.instruction) && optional(value.preparing, bool) &&
+    text(value.instruction) && optional(value.preparing, bool) && optional(value.paused, bool) && optional(value.revision, counter) &&
     counter(value.run_at) && (value.interval === 0 || value.interval === 86400 || value.interval === 604800) &&
     (value.next_run === null || counter(value.next_run)) && nullableId(value.last_task_id) && nullableText(value.last_error);
 }
