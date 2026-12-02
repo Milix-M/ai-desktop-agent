@@ -1,12 +1,16 @@
 """サーバー起動テスト。"""
 
+import asyncio
+
 import pytest
+from fastapi.testclient import TestClient
 from httpx import ASGITransport
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server_app
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
+from tests.http import AUTH_HEADERS
 from tests.http import AuthenticatedClient as AsyncClient
 
 
@@ -63,18 +67,6 @@ class TestHealth:
 
 
 @pytest.mark.asyncio
-class TestCreateTask:
-    async def test_create_task(self):
-        transport = ASGITransport(app=server_app.app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            resp = await client.post("/tasks", json={"instruction": "テストタスク"})
-            assert resp.status_code == 200
-            data = resp.json()
-            assert "state" in data
-            assert "session_id" in data
-
-
-@pytest.mark.asyncio
 class TestGetCurrentTask:
     async def test_no_session(self):
         transport = ASGITransport(app=server_app.app)
@@ -85,44 +77,50 @@ class TestGetCurrentTask:
             assert data["state"] == "idle"
             assert data["session_id"] is None
 
-    async def test_after_create(self):
+    async def test_after_create(self, session_retry_sleep):
         transport = ASGITransport(app=server_app.app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            await client.post("/tasks", json={"instruction": "test"})
+            created = await client.post("/tasks", json={"instruction": "test"})
+            assert created.status_code == 200
+            task_id = created.json()["session_id"]
+            assert task_id
+            assert await server_app._sessions[task_id]._task
             resp = await client.get("/tasks/current")
             assert resp.status_code == 200
             data = resp.json()
-            assert data["session_id"] is not None
-            assert data["action_count"] >= 0
+            assert data["session_id"] == task_id
+            assert data["state"] == "completed"
+            assert data["action_count"] == data["success_count"] == 1
 
 
-@pytest.mark.asyncio
 class TestWebSocket:
-    async def test_ws_connect(self):
-        """WebSocket接続が確立できること。"""
-        transport = ASGITransport(app=server_app.app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            await client.post("/tasks", json={"instruction": "test"})
-
-        transport2 = ASGITransport(app=server_app.app)
-        async with AsyncClient(transport=transport2, base_url="http://test") as client:
-            resp = await client.get("/tasks/current")
-            assert resp.status_code == 200
+    def test_ws_connect(self):
+        client = TestClient(server_app.app, headers=AUTH_HEADERS, client=("127.0.0.1", 50000))
+        with client.websocket_connect("/ws") as ws:
+            snapshot = ws.receive_json()
+            assert snapshot["type"] == "snapshot"
+            assert snapshot["tasks"] == []
+            assert snapshot["through_session_order"] == 0
+            ws.send_text("ping")
+            assert ws.receive_json() == {"type": "pong"}
 
     async def test_hung_send_does_not_block(self):
         """死んだ接続への送信は打ち切られ、呼び出し側は固まらない。"""
-        import asyncio
-        import time
-
         from ai_desktop_agent.server.app import _send_json
+
+        cancelled = asyncio.Event()
 
         class _HungWS:
             async def send_json(self, payload):
-                await asyncio.sleep(3600)
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
 
-        start = time.monotonic()
-        await asyncio.wait_for(_send_json(_HungWS(), {"type": "ping"}), timeout=10.0)
-        assert time.monotonic() - start < 10.0
+        async with asyncio.timeout(1):
+            assert await _send_json(_HungWS(), {"type": "ping"}, timeout=0.01) is False
+        assert cancelled.is_set()
 
     async def test_send_records_payload(self):
         """正常接続にはペイロードが届く。"""
@@ -136,7 +134,7 @@ class TestWebSocket:
                 self.sent.append(payload)
 
         ws = _OkWS()
-        await _send_json(ws, {"type": "ping"})
+        assert await _send_json(ws, {"type": "ping"}) is True
         assert ws.sent == [{"type": "ping"}]
 
 
@@ -225,21 +223,11 @@ class TestWasteReduction:
         assert s._consec_empty_decides == 0
         session_retry_sleep.assert_awaited_once_with(2.0)
 
-    async def test_wait_action_skips_post_sleep(self, monkeypatch):
-        import asyncio as _asyncio
-
+    async def test_wait_action_skips_post_sleep(self, executor_sleep, session_retry_sleep):
         from ai_desktop_agent.actions.primitives import Action, ActionType
         from ai_desktop_agent.agent.llm.types import ActionDecision
         from ai_desktop_agent.agent.state import Goal, Subtask
 
-        calls: list[float] = []
-        real_sleep = _asyncio.sleep
-
-        async def _rec(d):
-            calls.append(d)
-            await real_sleep(0)
-
-        monkeypatch.setattr(_asyncio, "sleep", _rec)
         llm = MockLLMProvider(
             decide_result=ActionDecision(
                 action=Action(action_type=ActionType.WAIT, params={"seconds": 0.1}),
@@ -253,15 +241,13 @@ class TestWasteReduction:
         s.loop.understanding_done()
         s.loop.plan_ready([Subtask(id="s1", description="d")])
         await s._execute_phase()
-        assert 0.1 in calls  # executorの待機自体は残る
-        assert 0.5 not in calls  # 追加の据え置き待機はしない
+        executor_sleep.assert_awaited_once_with(0.1)
+        session_retry_sleep.assert_not_awaited()
 
-    async def test_still_wait_quick_on_stable(self):
-        import time as _time
-
+    async def test_still_wait_quick_on_stable(self, executor_sleep):
         from ai_desktop_agent.actions.executor import ActionExecutor
 
-        ex = ActionExecutor(FakeDisplayBackend())
-        t0 = _time.monotonic()
-        await ex.wait_for_still(5.0)
-        assert _time.monotonic() - t0 < 3.0
+        display = FakeDisplayBackend()
+        frame = await ActionExecutor(display).wait_for_still(5.0)
+        assert frame.frame_number == display.screenshots_taken == 3
+        assert [call.args for call in executor_sleep.await_args_list] == [(0.2,), (0.2,)]

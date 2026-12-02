@@ -47,17 +47,17 @@ class TestEmptyCompleteGuard:
         llm = _SequenceLLM(
             [
                 _decision(ActionType.SUBTASK_COMPLETE),  # 却下される
-                _click_decision(),
+                _decision(ActionType.MOUSE_MOVE, {"x": 100, "y": 200}),
                 _decision(ActionType.SUBTASK_COMPLETE),  # 受理される
             ]
         )
         store = TaskStore(root=tmp_path / "data")
         session = TaskSession(llm=llm, display=FakeDisplayBackend(), store=store)
-        await session.run("ガードテスト")
+        assert await session.run("ガードテスト")
         rec = store.load(session.id)
-        assert rec is not None
-        types = [a.action_type for a in rec.actions]
-        assert "left_click" in types
+        assert rec.state == "completed"
+        assert [a.action_type for a in rec.actions] == ["mouse_move", "subtask_complete"]
+        assert session.display.mouse_moves == [(100, 200)]
         assert llm.decide_call_count == 3
 
     @pytest.mark.asyncio
@@ -149,16 +149,7 @@ class TestJpegConversion:
 
         buf = io.BytesIO()
         # ノイズ画像で実画面に近づける（ベタ・グラデはPNGが有利すぎる）
-        random.seed(1)
-        img = Image.new("RGB", (1280, 800))
-        px = img.load()
-        for y in range(800):
-            for x in range(1280):
-                px[x, y] = (
-                    random.randrange(256),
-                    random.randrange(256),
-                    random.randrange(256),
-                )
+        img = Image.frombytes("RGB", (1280, 800), random.Random(1).randbytes(1280 * 800 * 3))
         img.save(buf, format="PNG")
         jpeg = OpenAICompatProvider._to_jpeg(buf.getvalue())
         assert len(jpeg) < len(buf.getvalue())
@@ -232,22 +223,34 @@ class TestCancelAndPause:
         assert rec.state == "failed"
 
     @pytest.mark.asyncio
-    async def test_pause_then_resume_completes(self):
+    async def test_pause_then_resume_completes(self, session_retry_sleep):
         """LLM待ち中の pause でも遷移エラーなく完了できる。"""
         import asyncio
 
         llm = _BlockingLLM()
         session = TaskSession(llm=llm, display=FakeDisplayBackend())
+        waiting, resumed = asyncio.Event(), asyncio.Event()
+
+        async def wait_for_resume(_delay):
+            waiting.set()
+            await resumed.wait()
+
+        session_retry_sleep.side_effect = wait_for_resume
         task = asyncio.create_task(session.run("一時停止テスト"))
-        await asyncio.wait_for(llm.entered.wait(), timeout=10)
-        # _execute_phase 内（state=EXECUTING）で一時停止
-        session.pause()
-        assert session.loop.state == AgentState.PAUSED
-        await asyncio.sleep(0.2)
-        session.resume()
-        llm.released.set()
-        result = await asyncio.wait_for(task, timeout=30)
-        assert result is True
+        try:
+            await asyncio.wait_for(llm.entered.wait(), timeout=10)
+            await session.pause()
+            llm.released.set()
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            assert session.loop.state == AgentState.PAUSED
+            assert session.loop.context.action_history == []
+            await session.resume()
+            resumed.set()
+            assert await asyncio.wait_for(task, timeout=30)
+            assert session.loop.state == AgentState.COMPLETED
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 class TestExceptionMarksFailed:
@@ -329,10 +332,12 @@ class TestKeysymCompletion:
             assert name in KEYMAP, name
 
     def test_map_key_resolves_all_supported_names(self):
+        from vncdotool.client import KEYMAP
+
         from ai_desktop_agent.vm.vnc_client import _KEY_MAP, VNCClient
 
-        for name in _KEY_MAP:
-            assert isinstance(VNCClient._map_key(name), str)
+        for name, canonical in _KEY_MAP.items():
+            assert KEYMAP[VNCClient._map_key(name.upper())] == KEYMAP[canonical]
 
     def test_key_press_backspace_no_crash(self):
         from ai_desktop_agent.vm.vnc_client import VNCClient
@@ -385,7 +390,7 @@ class TestWakeOnBlack:
         assert _is_black_screen(broken) is False
 
     @pytest.mark.asyncio
-    async def test_wake_sends_shift_and_retries(self):
+    async def test_wake_sends_shift_and_retries(self, session_retry_sleep):
         from ai_desktop_agent.agent.llm.mock import MockLLMProvider
         from ai_desktop_agent.server.session import TaskSession
         from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -408,6 +413,7 @@ class TestWakeOnBlack:
         disp = _BlackThenNormal()
         session = TaskSession(llm=MockLLMProvider(), display=disp)
         ss = await session._capture_screenshot()
+        session_retry_sleep.assert_awaited_once_with(1.0)
         assert disp.calls == 2  # 黒→ウェイク→再取得
         assert "shift" in disp.key_presses
         # 返るのは2枚目（明るい方）
@@ -470,7 +476,7 @@ class TestSlowVmGuards:
         assert s._is_stuck_repeat(_type_decision("other").action) is False
 
     @pytest.mark.asyncio
-    async def test_stuck_repeat_becomes_wait(self):
+    async def test_stuck_repeat_becomes_wait(self, executor_sleep):
         from ai_desktop_agent.actions.primitives import ActionType
 
         llm = _CaptureLLM(_type_decision())
@@ -486,8 +492,12 @@ class TestSlowVmGuards:
         await s._execute_phase()
         last = s.loop.context.action_history[-1]
         assert last.action.action_type == ActionType.WAIT
+        assert last.success and s.display.text_inputs == []
+        assert last.action.params["seconds"] > 0
+        executor_sleep.assert_awaited_once_with(last.action.params["seconds"])
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("executor_sleep")
     async def test_repeated_navigation_still_runs_when_the_screen_changed(self):
         from ai_desktop_agent.server.session import _image_hash
 
@@ -501,6 +511,7 @@ class TestSlowVmGuards:
         assert s.display.key_presses.count("down") == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("executor_sleep")
     async def test_unchanged_screen_hints_next_decide(self):
 
         llm = _CaptureLLM(_type_decision())
@@ -513,14 +524,15 @@ class TestSlowVmGuards:
         assert "変化がありません" in hints[-1].error_message
 
     @pytest.mark.asyncio
-    async def test_wait_for_still_public(self):
-        import asyncio
-
+    async def test_wait_for_still_returns_the_last_stable_raw_frame(self, executor_sleep):
         from ai_desktop_agent.actions.executor import ActionExecutor
         from ai_desktop_agent.vm.fake import FakeDisplayBackend
 
-        ex = ActionExecutor(FakeDisplayBackend())
-        await asyncio.wait_for(ex.wait_for_still(timeout=5.0), timeout=10)
+        display = FakeDisplayBackend()
+        frame = await ActionExecutor(display).wait_for_still(timeout=5.0)
+        assert frame is not None
+        assert frame.frame_number == display.screenshots_taken == 3
+        assert executor_sleep.await_count == 2
 
 
 class TestSessionIdWiring:

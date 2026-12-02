@@ -165,9 +165,9 @@ async def test_external_cancellation_of_completion_delivery_does_not_emit_anothe
     ],
 )
 async def test_terminal_notifications_outliving_the_execution_deadline_preserve_the_outcome(
-    tmp_path, monkeypatch, outcome, phase, session_retry_sleep
+    tmp_path, monkeypatch, outcome, phase, session_retry_sleep, advance_task_clock
 ):
-    session = make_session(tmp_path, outcome, seconds=1)
+    session = make_session(tmp_path, outcome, seconds=60)
     entered, released = asyncio.Event(), asyncio.Event()
     states, errors, completions = [], [], []
 
@@ -196,7 +196,11 @@ async def test_terminal_notifications_outliving_the_execution_deadline_preserve_
     await session.start_async("inspect without entering text")
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        await asyncio.sleep(1.1)
+        advance_task_clock(61)
+        # Give the loop a turn to deliver any execution timer left armed.
+        tick = asyncio.Event()
+        asyncio.get_running_loop().call_later(0, tick.set)
+        await tick.wait()
         released.set()
         expected = outcome == "success"
         assert await asyncio.wait_for(asyncio.shield(session._task), 2) is expected
@@ -206,8 +210,8 @@ async def test_terminal_notifications_outliving_the_execution_deadline_preserve_
         detail = await saved_detail(tmp_path, session, monkeypatch)
         assert detail["state"] == state and detail["success"] is expected
         assert detail["stop_reason"] == (None if expected else "planning_failed")
-        assert 0 < detail["execution_usage"]["elapsed_seconds"] < 1
-        assert session.snapshot().execution_usage["elapsed_seconds"] < 1
+        assert 0 < detail["execution_usage"]["elapsed_seconds"] < 60
+        assert session.snapshot().execution_usage["elapsed_seconds"] < 60
         assert not session.display.is_connected
     finally:
         released.set()
@@ -250,7 +254,7 @@ async def test_durable_admission_is_released_before_observers(tmp_path, monkeypa
 
 @pytest.mark.parametrize("interruption", ["stop", "deadline"])
 async def test_terminal_write_is_still_part_of_execution_and_must_finish_before_success(
-    tmp_path, monkeypatch, interruption, session_retry_sleep
+    tmp_path, monkeypatch, interruption, session_retry_sleep, advance_task_clock
 ):
     entered, released = threading.Event(), threading.Event()
 
@@ -262,7 +266,9 @@ async def test_terminal_write_is_still_part_of_execution_and_must_finish_before_
                     raise RuntimeError("test did not release the terminal write")
             return super().save(record)
 
-    session = make_session(tmp_path, "success", seconds=1, store=SlowStore(tmp_path))
+    session = make_session(tmp_path, "success", seconds=60, store=SlowStore(tmp_path))
+    stopped = asyncio.Event()
+    monkeypatch.setattr(session.display, "request_stop", stopped.set, raising=False)
     completions = []
     session.on_complete(completions.append)
     await session.start_async("inspect without entering text")
@@ -271,7 +277,8 @@ async def test_terminal_write_is_still_part_of_execution_and_must_finish_before_
         if interruption == "stop":
             session.stop()
         else:
-            await asyncio.sleep(1.1)
+            advance_task_clock(61)
+            await asyncio.wait_for(stopped.wait(), 2)
         released.set()
         if interruption == "stop":
             with pytest.raises(asyncio.CancelledError):

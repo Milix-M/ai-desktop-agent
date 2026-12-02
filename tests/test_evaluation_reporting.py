@@ -198,6 +198,7 @@ async def test_cancellation_during_attempt_cleanup_is_saved_and_propagated(
         await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.usefixtures("executor_sleep")
 async def test_suite_cleanup_failure_prevents_a_successful_exit(environment, tmp_path, monkeypatch):
     client, container = environment
     client.images.get.return_value = SimpleNamespace(id="image-sha")

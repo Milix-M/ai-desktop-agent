@@ -365,7 +365,7 @@ class TestSessionRecoverIntegration:
         assert llm.recover_calls == 0
 
     @pytest.mark.asyncio
-    async def test_recover_failure_falls_back_to_llm(self):
+    async def test_recover_failure_falls_back_to_llm(self, executor_sleep):
         class _Boom(MockDecisionProvider):
             async def choose_recovery(self, *a, **k):
                 raise RuntimeError("boom")
@@ -382,6 +382,10 @@ class TestSessionRecoverIntegration:
         await s._recover_phase()
         assert s.loop.state == AgentState.EXECUTING
         assert llm.recover_calls == 1
+        wait = s.loop.context.action_history[-1]
+        assert wait.success and wait.action.action_type == ActionType.WAIT
+        assert wait.action.params["seconds"] > 0
+        executor_sleep.assert_awaited_once_with(wait.action.params["seconds"])
 
 
 class TestEvalHarness:

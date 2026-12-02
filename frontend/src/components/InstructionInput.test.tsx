@@ -118,17 +118,6 @@ describe("InstructionInput", () => {
     await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledWith("テスト指示", false, expect.stringMatching(/^[a-f0-9]{32}$/)));
   });
 
-  it("does NOT call onSubmit on Shift+Enter", async () => {
-    const onSubmit = vi.fn();
-    render(<InstructionInput onSubmit={onSubmit} disabled={false} />);
-
-    const textarea = screen.getByPlaceholderText(/LibreOffice/);
-    await userEvent.type(textarea, "テスト指示");
-    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
-
-    expect(onSubmit).not.toHaveBeenCalled();
-  });
-
   it("passes allowVmRestart flag when checked", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(<InstructionInput onSubmit={onSubmit} disabled={false} />);
@@ -164,13 +153,19 @@ it("keeps the instruction after failure and blocks duplicate submissions", async
   expect(input).toHaveValue("文書を保存する");
 });
 
-it("does not submit Enter while Japanese IME composition is active", () => {
+it.each([
+  ["Shift+Enter", { shiftKey: true }],
+  ["IME composition", { isComposing: true }],
+  ["legacy IME key code", { keyCode: 229 }],
+] as const)("leaves Enter to the textarea during %s", (_name, event) => {
+  const onSubmitStart = vi.fn();
   const onSubmit = vi.fn();
-  render(<InstructionInput onSubmit={onSubmit} disabled={false} />);
+  render(<InstructionInput onSubmitStart={onSubmitStart} onSubmit={onSubmit} disabled={false} initialValue="報告書" />);
   const input = screen.getByRole("textbox");
-  fireEvent.change(input, { target: { value: "報告書" } });
-  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-  expect(onSubmit).not.toHaveBeenCalled();
+  expect(fireEvent.keyDown(input, { key: "Enter", ...event })).toBe(true);
+  expect(onSubmitStart).not.toHaveBeenCalled();
+  expect(input).toBeEnabled();
+  expect(input).toHaveValue("報告書");
 });
 
 it("reuses the retry identity after an uncertain response and renews it after success", async () => {

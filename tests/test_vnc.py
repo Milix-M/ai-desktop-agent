@@ -140,44 +140,41 @@ class TestActionExecutor:
     def executor(self, backend):
         return ActionExecutor(backend)
 
-    async def test_execute_mouse_move(self, executor, backend):
-        action = Action(action_type=ActionType.MOUSE_MOVE, params={"x": 100, "y": 200})
-        result = await executor.execute(action)
-        assert result
-        assert backend.mouse_moves == [(100, 200)]
+    @pytest.mark.parametrize("point", [(0, 0), (100, 200)])
+    async def test_execute_mouse_move(self, executor, backend, point):
+        x, y = point
+        assert await executor.execute(Action(ActionType.MOUSE_MOVE, {"x": x, "y": y}))
+        assert backend.mouse_moves == [point]
 
-    async def test_execute_left_click(self, executor, backend):
-        action = Action(action_type=ActionType.LEFT_CLICK, params={"x": 50, "y": 60})
-        result = await executor.execute(action)
-        assert result
-        assert len(backend.clicks) == 1
-        assert backend.clicks[0]["button"] == 1
-
-    async def test_execute_right_click(self, executor, backend):
-        action = Action(action_type=ActionType.RIGHT_CLICK, params={"x": 10, "y": 20})
-        result = await executor.execute(action)
-        assert result
-        assert backend.clicks[0]["button"] == 3
-
-    async def test_execute_double_click(self, executor, backend):
-        action = Action(action_type=ActionType.DOUBLE_CLICK, params={"x": 30, "y": 40})
-        result = await executor.execute(action)
-        assert result
+    @pytest.mark.parametrize(
+        "kind,button,x,y",
+        [
+            (ActionType.LEFT_CLICK, 1, 50, 60),
+            (ActionType.RIGHT_CLICK, 3, 10, 20),
+            (ActionType.MIDDLE_CLICK, 2, 0, 0),
+            (ActionType.DOUBLE_CLICK, 1, 30, 40),
+        ],
+    )
+    async def test_execute_click(self, executor, backend, kind, button, x, y):
+        assert await executor.execute(Action(kind, {"x": x, "y": y}))
+        expected = {"button": button, "x": x, "y": y}
+        if kind == ActionType.DOUBLE_CLICK:
+            expected["double"] = True
+        assert backend.clicks == [expected]
 
     async def test_execute_drag(self, executor, backend):
         action = Action(
             action_type=ActionType.DRAG,
             params={"start_x": 0, "start_y": 0, "end_x": 100, "end_y": 200},
         )
-        result = await executor.execute(action)
-        assert result
-        assert len(backend.drags) == 1
+        assert await executor.execute(action)
+        assert backend.drags == [{"start": (0, 0), "end": (100, 200), "button": 1}]
 
-    async def test_execute_scroll(self, executor, backend):
-        action = Action(action_type=ActionType.SCROLL, params={"direction": "down", "amount": 5})
-        result = await executor.execute(action)
-        assert result
-        assert backend.scrolls == [{"direction": "down", "amount": 5}]
+    @pytest.mark.parametrize("direction,amount", [("down", 5), ("up", 1)])
+    async def test_execute_scroll(self, executor, backend, direction, amount):
+        action = Action(ActionType.SCROLL, {"direction": direction, "amount": amount})
+        assert await executor.execute(action)
+        assert backend.scrolls == [{"direction": direction, "amount": amount}]
 
     async def test_execute_type(self, executor, backend):
         action = Action(action_type=ActionType.TYPE, params={"text": "hello"})
@@ -197,10 +194,11 @@ class TestActionExecutor:
         assert result
         assert backend.key_combos == [["ctrl", "v"]]
 
-    async def test_execute_wait(self, executor, backend):
+    async def test_execute_wait(self, executor, executor_sleep):
         action = Action(action_type=ActionType.WAIT, params={"seconds": 0.01})
         result = await executor.execute(action)
         assert result
+        executor_sleep.assert_awaited_once_with(0.01)
 
     async def test_execute_subtask_complete_is_noop(self, executor, backend):
         action = Action(action_type=ActionType.SUBTASK_COMPLETE)
@@ -208,12 +206,12 @@ class TestActionExecutor:
         assert result
         assert backend.total_actions == 0  # 何も起こらない
 
-    async def test_execute_key_hold(self, executor, backend):
+    async def test_execute_key_hold(self, executor, backend, executor_sleep):
         action = Action(action_type=ActionType.KEY_HOLD, params={"key": "shift", "duration_ms": 10})
         result = await executor.execute(action)
         assert result
-        assert "down:shift" in backend.key_presses
-        assert "up:shift" in backend.key_presses
+        assert backend.key_presses == ["down:shift", "up:shift"]
+        executor_sleep.assert_awaited_once_with(0.01)
 
     async def test_execute_screenshot(self, executor, backend):
         action = Action(action_type=ActionType.SCREENSHOT)
@@ -221,19 +219,23 @@ class TestActionExecutor:
         assert result
         assert backend.screenshots_taken == 1
 
-    async def test_execute_returns_false_on_error(self, executor, backend):
-        """存在しない座標などで失敗した場合 False を返す。"""
-        backend.disconnect()  # 切断してエラーを起こす
-        action = Action(action_type=ActionType.MOUSE_MOVE, params={"x": 0, "y": 0})
-        result = await executor.execute(action)
-        assert result  # FakeDisplayBackend は切断中でもエラーにならない
+    async def test_execute_returns_false_on_error(self, executor, backend, monkeypatch):
+        def failed_move(x, y):
+            raise OSError("display disconnected")
 
-    async def test_wait_for_still_stabilizes(self, backend):
-        """同一画像が連続する場合 wait_for_still が早期完了すること。"""
-        executor = ActionExecutor(backend)
-        action = Action(action_type=ActionType.WAIT_FOR_STILL, params={"timeout": 5.0})
-        result = await executor.execute(action)
-        assert result  # モックPNGは常に同一なので即座に安定判定
+        monkeypatch.setattr(backend, "mouse_move", failed_move)
+        action = Action(ActionType.MOUSE_MOVE, {"x": 0, "y": 0})
+        assert await executor.execute(action) is False
+        assert executor.last_error == "display disconnected"
+        assert backend.mouse_moves == []
+
+    @pytest.mark.parametrize("timeout,frames", [(5.0, 3), (0.1, 1)])
+    async def test_wait_for_still_stabilizes(
+        self, executor, backend, executor_sleep, timeout, frames
+    ):
+        action = Action(ActionType.WAIT_FOR_STILL, {"timeout": timeout})
+        assert await executor.execute(action)
+        assert backend.screenshots_taken == frames
 
     async def test_image_hash(self):
         """_image_hash が決定的な値を返すこと。"""
@@ -245,39 +247,6 @@ class TestActionExecutor:
         assert h1 == h2
         assert h1 != h3
         assert len(h1) == 64  # SHA256 hex digest
-
-
-class TestAllActionTypesExecuted:
-    """全 ActionType が ActionExecutor で処理できることの網羅テスト。"""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "action_type,params",
-        [
-            (ActionType.MOUSE_MOVE, {"x": 0, "y": 0}),
-            (ActionType.LEFT_CLICK, {"x": 10, "y": 20}),
-            (ActionType.RIGHT_CLICK, {"x": 10, "y": 20}),
-            (ActionType.DOUBLE_CLICK, {"x": 5, "y": 5}),
-            (ActionType.MIDDLE_CLICK, {"x": 0, "y": 0}),
-            (ActionType.DRAG, {"start_x": 0, "start_y": 0, "end_x": 100, "end_y": 100}),
-            (ActionType.SCROLL, {"direction": "up", "amount": 1}),
-            (ActionType.TYPE, {"text": "x"}),
-            (ActionType.KEY_PRESS, {"key": "enter"}),
-            (ActionType.KEY_COMBO, {"keys": ["ctrl", "c"]}),
-            (ActionType.KEY_HOLD, {"key": "shift", "duration_ms": 1}),
-            (ActionType.WAIT, {"seconds": 0.001}),
-            (ActionType.WAIT_FOR_STILL, {"timeout": 0.1}),
-            (ActionType.SCREENSHOT, {}),
-            (ActionType.SUBTASK_COMPLETE, {}),
-        ],
-    )
-    async def test_execute(self, action_type, params):
-        backend = FakeDisplayBackend()
-        backend.connect("localhost")
-        executor = ActionExecutor(backend)
-        action = Action(action_type=action_type, params=params)
-        result = await executor.execute(action)
-        assert result
 
 
 class TestMatcher:

@@ -1,6 +1,7 @@
 """目標達成検証（画像つき subtask 検証）のテスト。"""
 
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -9,7 +10,6 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import (
     ActionDecision,
-    ErrorContext,
     VerificationResult,
 )
 from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
@@ -27,30 +27,12 @@ def _complete_decision() -> ActionDecision:
     )
 
 
-class _VerifyLLM(MockLLMProvider):
-    """verify_result の成否を固定し、decide 時の error_context を記録する。"""
-
-    def __init__(self, verify_ok: bool):
-        super().__init__(
-            verify_result=VerificationResult(
-                success=verify_ok, reasoning="mock-verify", evidence="mock"
-            ),
-            decide_result=_complete_decision(),
+def verify_model(verify_ok: bool) -> MockLLMProvider:
+    return MockLLMProvider(
+        verify_result=VerificationResult(
+            success=verify_ok, reasoning="mock-verify", evidence="mock"
         )
-        self.seen_errors: list[ErrorContext | None] = []
-
-    async def decide_next_action(self, *args, **kwargs):
-        self._decide_calls.append(args)
-        return ActionDecision(
-            action=Action(action_type=ActionType.LEFT_CLICK, params={"x": 10, "y": 20}),
-            expected_effect="click",
-            confidence=0.9,
-            reasoning="click",
-        )
-
-    async def decide_with_capture(self, *args, **kwargs):
-        self.seen_errors.append(kwargs.get("error_context"))
-        return await MockLLMProvider.decide_next_action(self, *args, **kwargs)
+    )
 
 
 def _session_with_complete(llm, subtask=None) -> TaskSession:
@@ -71,13 +53,13 @@ def _session_with_complete(llm, subtask=None) -> TaskSession:
 class TestSubtaskVerification:
     @pytest.mark.asyncio
     async def test_verify_ok_advances(self):
-        s = _session_with_complete(_VerifyLLM(verify_ok=True))
+        s = _session_with_complete(verify_model(verify_ok=True))
         await s._verify_phase()
         assert s.loop.state == AgentState.COMPLETED
 
     @pytest.mark.asyncio
     async def test_verify_ng_goes_recovering(self):
-        s = _session_with_complete(_VerifyLLM(verify_ok=False))
+        s = _session_with_complete(verify_model(verify_ok=False))
         await s._verify_phase()
         assert s.loop.state == AgentState.RECOVERING
         assert s._pending_error is not None
@@ -85,26 +67,32 @@ class TestSubtaskVerification:
 
     @pytest.mark.asyncio
     async def test_verify_ng_cap_fails(self):
-        llm = _VerifyLLM(verify_ok=False)
+        llm = verify_model(verify_ok=False)
         s = _session_with_complete(llm, Subtask(id="s1", description="d", max_retries=0))
         await s._verify_phase()
         assert s.loop.state == AgentState.FAILED
 
     @pytest.mark.asyncio
     async def test_pending_error_reaches_next_decide(self):
-        llm = _VerifyLLM(verify_ok=False)
-        orig = llm.decide_next_action
-        llm.decide_next_action = llm.decide_with_capture  # type: ignore[method-assign]
-        s = _session_with_complete(llm)
-        await s._verify_phase()  # RECOVERING + pending 設定
-        assert s.loop.state == AgentState.RECOVERING
-        s.loop.recover_retry()  # EXECUTING
-        # _execute_phase 相当：pending が渡されることを直接確認
-        err = s._pending_error
-        assert err is not None
-        await s._decide_action(s.loop.context.current_subtask, s.display.capture_screen(), err)
-        assert llm.seen_errors and llm.seen_errors[-1] is err
-        _ = orig
+        llm = verify_model(verify_ok=False)
+        llm.decide_next_action = AsyncMock(
+            return_value=ActionDecision(
+                Action(ActionType.MOUSE_MOVE, {"x": 10, "y": 20}), "inspect", 1.0, "retry"
+            )
+        )
+        s = _session_with_complete(llm, Subtask("s1", "d", expected_outcome="report saved"))
+        try:
+            await s._verify_phase()
+            assert s.loop.state == AgentState.RECOVERING
+            s.loop.recover_retry()
+            await s._execute_phase()
+            llm.decide_next_action.assert_awaited_once()
+            error = llm.decide_next_action.call_args.kwargs["error_context"]
+            assert error.retry_count == 1 and "report saved" in error.error_message
+            assert error.action.action_type == ActionType.SUBTASK_COMPLETE
+            assert s.display.mouse_moves == [(10, 20)]
+        finally:
+            await s.aclose()
 
 
 class TestVerifyWithImage:

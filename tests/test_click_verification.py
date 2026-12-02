@@ -23,7 +23,7 @@ CLICK_TYPES = [
 
 
 @pytest.fixture
-async def session():
+async def session(session_retry_sleep):
     llm = MockLLMProvider()
     llm.recover_from_error = AsyncMock(
         return_value=RecoveryPlan(

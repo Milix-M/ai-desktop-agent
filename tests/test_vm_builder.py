@@ -1,3 +1,4 @@
+import configparser
 import fcntl
 import json
 import os
@@ -23,8 +24,22 @@ def builder(tmp_path):
     script.write_text(text)
     tools = tmp_path / "tools"
     tools.mkdir()
+    # Log the package arguments the builder actually passes inside the guest.
+    for name, command in {
+        "chroot": """if [ "$2" = apt-get ] && [ "$3" = install ]; then
+    shift 3
+    printf '%s\\n' "$@" >> "$BUILD_TEST_ROOT/packages"
+fi""",
+        "id": 'echo "${BUILD_UID:-0}"',
+        "uname": "echo x86_64",
+    }.items():
+        tool = tools / name
+        tool.write_text(f"#!/bin/sh\n{command}\n")
+        tool.chmod(0o755)
     stub = tools / "stub"
-    stub.write_text("""#!/usr/bin/env python3
+    # Only this stdlib-only test double skips site initialization. Production
+    # Python subprocesses still run with the project's coverage configuration.
+    stub.write_text("""#!/usr/bin/env -S python3 -S
 import json,os,shutil,signal,sys
 from pathlib import Path
 name=Path(sys.argv[0]).name;args=sys.argv[1:]
@@ -38,10 +53,9 @@ def safe(path):
 state=base/'mounts.json'
 mounted=json.loads(state.read_text()) if state.exists() else []
 failure=os.environ.get('BUILD_FAILURE','')
-if name=='id':print(os.environ.get('BUILD_UID','0'));sys.exit()
-if name=='uname':print('x86_64');sys.exit()
 if name=='debootstrap':
-    target=safe(args[args.index('noble')+1]);event('bootstrap',target=str(target))
+    target=safe(args[args.index('noble')+1])
+    event('bootstrap',target=str(target),work_mode=target.parent.stat().st_mode & 0o777)
     for p in ('etc/apt','etc/systemd/system','proc','sys','dev','usr/share/xsessions',
               'lib/modules/test','boot','var/lib/apt/lists','var/cache/apt/archives','etc/sudoers.d'):
         (target/p).mkdir(parents=True,exist_ok=True)
@@ -50,7 +64,6 @@ if name=='debootstrap':
     (target/'sentinel').write_text('preserve mounted root')
     if failure=='bootstrap':sys.exit(22)
     if failure=='interrupt':os.kill(os.getppid(),signal.SIGTERM)
-elif name=='chroot':sys.exit()
 elif name=='mount':
     target=str(safe(args[-1]));event('mount',target=target)
     if failure=='mount' and target.endswith('/sys'):sys.exit(37)
@@ -71,7 +84,10 @@ elif name=='rm':
         if p.is_dir():shutil.rmtree(p)
         else:p.unlink(missing_ok=True)
 elif name=='truncate':safe(args[-1]).touch()
-elif name=='mkfs.ext4':safe(args[-1]).write_text('ext4')
+elif name=='mkfs.ext4':
+    root=safe(args[args.index('-d')+1])
+    event('filesystem',sddm=(root/'etc/sddm.conf').read_text())
+    safe(args[-1]).write_text('ext4')
 elif name=='qemu-img':
     if failure=='image':sys.exit(41)
     safe(args[-1]).write_text('new-image')
@@ -98,12 +114,9 @@ else:raise RuntimeError('unexpected test command: '+name)
 """)
     stub.chmod(0o755)
     for name in (
-        "id",
-        "uname",
         "apt-get",
         "update-binfmts",
         "debootstrap",
-        "chroot",
         "mount",
         "mountpoint",
         "umount",
@@ -126,8 +139,6 @@ else:raise RuntimeError('unexpected test command: '+name)
     }
 
     def run(**extra):
-        # Many Python command stubs start under subprocess coverage. Allow CPU
-        # contention without turning artifact/rollback checks into a speed test.
         result = subprocess.run(
             ["bash", str(script)], env={**env, **extra}, capture_output=True, text=True, timeout=30
         )
@@ -144,7 +155,7 @@ else:raise RuntimeError('unexpected test command: '+name)
 def test_non_root_rejection_does_not_attempt_cleanup(builder):
     _, run = builder
     result, events = run(BUILD_UID="1001")
-    assert result.returncode != 0
+    assert result.returncode == 1 and "root" in result.stdout
     assert not events
 
 
@@ -172,13 +183,15 @@ def test_failed_image_conversion_keeps_the_complete_previous_guest_files(builder
 
 def test_failed_bootstrap_uses_a_unique_private_worktree_for_each_attempt(builder):
     _, run = builder
-    result, events = run(BUILD_FAILURE="bootstrap")
-    assert result.returncode != 0
-    first = next(e["target"] for e in events if e["kind"] == "bootstrap")
-    result, events = run(BUILD_FAILURE="bootstrap")
-    assert result.returncode != 0
-    paths = [e["target"] for e in events if e["kind"] == "bootstrap"]
-    assert first != paths[-1]
+    for _ in range(2):
+        result, events = run(BUILD_FAILURE="bootstrap")
+        assert result.returncode == 22
+    attempts = [event for event in events if event["kind"] == "bootstrap"]
+    assert len(attempts) == 2
+    assert attempts[0]["target"] != attempts[1]["target"]
+    for attempt in attempts:
+        assert attempt["work_mode"] == 0o700
+        assert not Path(attempt["target"]).parent.exists()
 
 
 @pytest.mark.parametrize(
@@ -210,7 +223,9 @@ def test_failed_rollback_retains_the_previous_files_for_manual_recovery(builder)
 
 
 @pytest.mark.parametrize("previous", [False, True])
-def test_success_publishes_the_complete_guest_set_and_removes_only_its_worktree(builder, previous):
+def test_success_publishes_the_complete_guest_set_and_removes_only_its_worktree(
+    builder, previous, tmp_path
+):
     output, run = builder
     if previous:
         for name in ("desktop.qcow2", "vmlinuz", "initrd.img", "cmdline.txt"):
@@ -218,8 +233,23 @@ def test_success_publishes_the_complete_guest_set_and_removes_only_its_worktree(
     unrelated = output / "unrelated"
     unrelated.mkdir()
     (unrelated / "sentinel").write_text("keep")
-    result, _ = run()
+    result, events = run()
     assert result.returncode == 0, result.stdout + result.stderr
+    packages = set((tmp_path / "packages").read_text().splitlines())
+    assert {
+        "plasma-desktop",
+        "plasma-workspace",
+        "kwin-x11",
+        "sddm",
+        "firefox",
+        "xdotool",
+        "wmctrl",
+        "qemu-guest-agent",
+    } <= packages
+    display_manager = configparser.ConfigParser()
+    display_manager.read_string(next(e["sddm"] for e in events if e["kind"] == "filesystem"))
+    assert display_manager["Autologin"]["User"] == "agent"
+    assert display_manager["Autologin"]["Session"] == "plasma"
     assert (output / "desktop.qcow2").read_text() == "new-image"
     assert (output / "vmlinuz").read_text() == "new-boot/vmlinuz-test"
     assert (output / "initrd.img").read_text() == "new-boot/initrd.img-test"
@@ -267,6 +297,7 @@ def test_real_file_publication_and_rollback_preserve_previous_inodes(tmp_path, f
     if symlink:
         (output / "vmlinuz").rename(output / "old-kernel")
         (output / "vmlinuz").symlink_to("old-kernel")
+    original_stats = {name: (output / name).lstat() for name in names}
     result = subprocess.run(
         [
             "bash",
@@ -299,6 +330,9 @@ publish_artifacts
     assert {name: (output / name).read_text() for name in names} == {
         name: prefix + name for name in names
     }
+    if failure:
+        for name in names:
+            assert os.path.samestat(original_stats[name], (output / name).lstat()), name
     if symlink:
         assert (output / "vmlinuz").is_symlink()
         assert (output / "old-kernel").read_text() == "old-vmlinuz"

@@ -78,6 +78,7 @@ async def test_unprepared_input_never_reaches_the_model(environment, tmp_path, m
     assert json.loads((tmp_path / "result.json").read_text())["status"] == "setup_error"
 
 
+@pytest.mark.usefixtures("executor_sleep")
 async def test_failed_final_evidence_marks_the_suite_incomplete_even_when_the_task_passes(
     environment, tmp_path, monkeypatch
 ):

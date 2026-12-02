@@ -151,22 +151,18 @@ def engine(tmp_path, monkeypatch):
         assert not worker.is_alive()
 
 
-@pytest.mark.parametrize(
-    "unrelated", ["other-vm-1", "desk-other", "legacy-unallocated", "legacy-wrong-network"]
-)
 @pytest.mark.parametrize("status", [404, 403, 500])
-async def test_unrelated_lookup_failure_does_not_break_this_projects_vm_list(
-    engine, unrelated, status
-):
+async def test_unrelated_lookup_failure_does_not_break_this_projects_vm_list(engine, status):
     state, _, _, _ = engine
-    state["status"][unrelated] = status
+    unrelated = {"other-vm-1", "desk-other", "legacy-unallocated", "legacy-wrong-network"}
+    state["status"].update(dict.fromkeys(unrelated, status))
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
         response = await api.get("/vms")
     assert response.status_code == 200, response.text
     assert {vm["id"] for vm in response.json()} == {"vm", "desk-mine", "and-legacy"}
-    assert unrelated not in state["inspected"]
+    assert unrelated.isdisjoint(state["inspected"])
 
 
 def test_owned_metadata_is_refreshed_but_foreign_details_are_never_loaded(engine):
@@ -292,7 +288,10 @@ def test_a_helpers_live_parent_is_checked_without_loading_its_details(engine):
 
 
 def test_a_workspace_helper_removed_after_listing_is_skipped(engine):
-    state, _, client, _ = engine
+    state, records, client, _ = engine
     workspace_helper(engine, "gone-helper")
+    workspace_helper(engine, "stale-helper")
     state["status"]["gone-helper"] = 404
     WorkspaceVolumes(client, "mine").reap_helpers()
+    assert state["inspected"] == ["gone-helper", "stale-helper"]
+    assert "gone-helper" in records and "stale-helper" not in records

@@ -33,6 +33,13 @@ def session_retry_sleep(monkeypatch):
 
 
 @pytest.fixture
+def executor_sleep(monkeypatch):
+    from ai_desktop_agent.actions import executor
+
+    return _record_module_sleeps(monkeypatch, executor)
+
+
+@pytest.fixture
 def provider_retry_sleep(monkeypatch):
     from ai_desktop_agent.agent.llm import openai_compat_provider
 
