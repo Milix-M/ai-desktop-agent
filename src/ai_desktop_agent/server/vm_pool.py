@@ -416,19 +416,17 @@ class VmPool(DockerClientOwner):
             raise ValueError("作成する環境のIDが不正です")
         if any(vm.id == vm_id for vm in listed):
             raise ValueError("同じIDの環境が既に存在します")
-        vnc_port = ws_port = 0
-
         common_labels = {
             LABEL_VM_ID: vm_id,
             LABEL_KIND: kind,
             LABEL_PROJECT: self._project_name(docker),
         }
         vm_name = f"ai-desktop-agent-{vm_id}"
-        logger.info("VM作成: %s kind=%s (vnc=%d ws=%d)", vm_id, kind, vnc_port, ws_port)
+        logger.info("VM作成: %s kind=%s", vm_id, kind)
 
         allocation = {
-            "vnc_port": vnc_port,
-            "ws_port": ws_port,
+            "vnc_port": 0,
+            "ws_port": 0,
             "name": name or vm_id,
             "isolated_network": EnvironmentNetworks(docker, self._project_name(docker)).name_for(
                 vm_id
@@ -437,13 +435,14 @@ class VmPool(DockerClientOwner):
         if schedule_receipt is not None:
             common_labels[LABEL_SCHEDULE_RECEIPT] = schedule_receipt
             allocation["schedule_receipt"] = schedule_receipt
+        if kind == KIND_ANDROID:
+            allocation["adb_port"] = 0
         if kind == KIND_CONTAINER:
             allocation["home_volume"] = WorkspaceVolumes(
                 docker, self._project_name(docker)
             ).name_for(vm_id)
         with environment_lock(vm_id), self._creation(docker, vm_id, allocation):
             network = EnvironmentNetworks(docker, self._project_name(docker)).ensure(vm_id).name
-            adb_port = 0
             if kind == KIND_ANDROID:
                 iso_host = self._android_iso_host()
                 if iso_host is None:
@@ -481,30 +480,10 @@ class VmPool(DockerClientOwner):
                     network=network,
                     restart_policy={"Name": "unless-stopped"},
                 )
-                self._save_state(
-                    vm_id,
-                    {
-                        "vnc_port": vnc_port,
-                        "ws_port": ws_port,
-                        "adb_port": adb_port,
-                        "name": name or vm_id,
-                    },
-                )
-                return VmInfo(
-                    id=vm_id,
-                    name=name or vm_id,
-                    status="creating",
-                    vnc_port=vnc_port,
-                    ws_port=ws_port,
-                    vnc_host=vm_name,
-                    managed=True,
-                    kind=kind,
-                    adb_port=adb_port,
-                )
-
-            if kind == KIND_QEMU:
+            elif kind == KIND_QEMU:
                 image = self._vm_image_ref(docker)
-                overlay_host = self._create_overlay(vm_id, image=image)
+                options = {"schedule_receipt": schedule_receipt} if schedule_receipt else {}
+                overlay_host = self._create_overlay(vm_id, image=image, **options)
                 # 未設定時は entrypoint 側で /dev/kvm の有無から自動切替する
                 use_kvm = resolve_use_kvm()
                 memory = os.environ.get("VM_MEMORY", "4096")
@@ -561,29 +540,13 @@ class VmPool(DockerClientOwner):
                     restart_policy={"Name": "unless-stopped"},
                 )
 
-            return self._finish_create(vm_id, name, vm_name, vnc_port, ws_port, kind)
-
-    def _finish_create(
-        self,
-        vm_id: str,
-        name: str | None,
-        vm_name: str,
-        vnc_port: int,
-        ws_port: int,
-        kind: str,
-    ) -> VmInfo:
-        """作成状態を保存し、作成中情報を返す。"""
-        self._save_state(vm_id, {"vnc_port": vnc_port, "ws_port": ws_port, "name": name or vm_id})
-        return VmInfo(
-            id=vm_id,
-            name=name or vm_id,
-            status="creating",
-            vnc_port=vnc_port,
-            ws_port=ws_port,
-            vnc_host=vm_name,
-            managed=True,
-            kind=kind,
-        )
+            return VmInfo(
+                id=vm_id,
+                name=name or vm_id,
+                status="creating",
+                vnc_host=vm_name,
+                kind=kind,
+            )
 
     @docker_operation
     @serialize_environment
@@ -731,13 +694,21 @@ class VmPool(DockerClientOwner):
         state = self._load_state(vm_id)
         if not state or state.get("schedule_receipt") != receipt:
             return
-        targets = self._dynamic_containers(self._docker(), vm_id)
-        if any(
-            self._labels(c).get(LABEL_SCHEDULE_RECEIPT) != receipt
-            or (instance_id and c.id != instance_id)
-            for c in targets
-        ):
-            return
+        docker = self._docker()
+        for container in self._dynamic_containers(docker, vm_id):
+            labels = self._labels(container)
+            owner = labels.get(LABEL_SCHEDULE_RECEIPT)
+            if labels.get(LABEL_DISK_COPY) == vm_id:
+                # Before receipts were propagated to copy helpers, the helper's
+                # project and VM ID tie it to the still-reserved allocation.
+                if labels.get(LABEL_PROJECT) == self._project_name(docker) and owner in (
+                    None,
+                    receipt,
+                ):
+                    continue
+                return
+            if owner != receipt or (instance_id and container.id != instance_id):
+                return
         if not self.remove_vm(vm_id):
             raise DockerUnavailableError("予約した環境の削除を確認できません")
 
@@ -849,7 +820,9 @@ class VmPool(DockerClientOwner):
             adb_port=adb_port,
         )
 
-    def _create_overlay(self, vm_id: str, *, image: str | None = None) -> str:
+    def _create_overlay(
+        self, vm_id: str, *, image: str | None = None, schedule_receipt: str | None = None
+    ) -> str:
         """baseのフルコピーを作り、ホスト側パスを返す。
 
         読み取り専用テンプレートから独立したディスクを複製する。
@@ -887,6 +860,7 @@ class VmPool(DockerClientOwner):
                     LABEL_VM_ID: vm_id,
                     LABEL_PROJECT: self._project_name(docker),
                     LABEL_DISK_COPY: vm_id,
+                    **({LABEL_SCHEDULE_RECEIPT: schedule_receipt} if schedule_receipt else {}),
                 },
                 cap_drop=["ALL"],
                 user=f"{os.getuid()}:{os.getgid()}",

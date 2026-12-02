@@ -483,3 +483,66 @@ async def test_disposable_schedule_reclaims_an_unused_environment(
     await scheduler.retire_finished()
     assert not client.volumes.items
     assert pool.get_vm(run.vm_id) is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_restart_reclaims_interrupted_scheduled_qemu_copy(managed, monkeypatch, legacy):
+    from ai_desktop_agent.server.vm_pool import LABEL_DISK_COPY, LABEL_SCHEDULE_RECEIPT
+    from tests.test_vm_pool import _FakeContainer
+
+    service, pool, client = managed
+    saved = receipt(state="running", kind="qemu").model_copy(update={"disposable": True})
+    service.store.write(saved)
+
+    class BackendExit(BaseException):
+        pass
+
+    def start_copy(image, **options):
+        assert options["labels"][LABEL_DISK_COPY] == saved.vm_id
+        labels = options["labels"].copy()
+        assert labels[LABEL_SCHEDULE_RECEIPT] == saved.id
+        if legacy:
+            labels.pop(LABEL_SCHEDULE_RECEIPT, None)
+        client.containers.items.append(_FakeContainer("interrupted-copy", labels=labels))
+        raise BackendExit
+
+    with monkeypatch.context() as during_copy:
+        during_copy.setattr(client.containers, "run", start_copy)
+        with pytest.raises(BackendExit):
+            pool.create_vm(kind="qemu", vm_id=saved.vm_id, schedule_receipt=saved.id)
+
+    partial = pool._overlay_directory() / saved.vm_id / "disk.qcow2"
+    partial.write_bytes(b"unfinished copy")
+    await service.start()
+    assert (await service.get(saved.id)).state == "failed"
+    assert client.containers.items[-1].removed
+    assert pool._load_state(saved.vm_id) is None
+    assert not partial.parent.exists()
+
+
+@pytest.mark.parametrize("kind", ["qemu", "container", "android"])
+async def test_successful_guest_launch_needs_no_second_allocation_write(
+    managed, monkeypatch, tmp_path, kind
+):
+    from ai_desktop_agent.server import vm_pool
+
+    service, pool, client = managed
+    iso = tmp_path / "android.iso"
+    iso.write_bytes(b"iso")
+    monkeypatch.setenv("ANDROID_ISO_HOST", str(iso))
+    monkeypatch.setenv("ANDROID_IMAGE_REF", "test-android-image")
+    save = vm_pool.atomic_json
+
+    def storage_unavailable_after_launch(path, data):
+        if path == pool._state_file and client.containers.items:
+            raise StorageError("allocation file unavailable after launch")
+        return save(path, data)
+
+    monkeypatch.setattr(vm_pool, "atomic_json", storage_unavailable_after_launch)
+    job = await terminal(service, kind=kind)
+    assert job.state == "succeeded", job.error
+    state = pool._load_state(job.vm_id)
+    assert state["name"] == job.name
+    assert pool.get_vm(job.vm_id).vnc_host == job.result.vnc_host
+    if kind == "android":
+        assert state["adb_port"] == 0
