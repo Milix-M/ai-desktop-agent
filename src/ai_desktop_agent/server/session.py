@@ -586,6 +586,7 @@ class TaskSession:
                     confidence=r.confidence,
                     subtask_description=r.subtask_description,
                     expected_outcome=r.expected_outcome,
+                    verification_success=r.verification_success,
                 )
                 for r in ctx.action_history
             ],
@@ -712,9 +713,6 @@ class TaskSession:
                 retry_count=self._empty_complete_refusals[subtask.id],
             )
             decision = await self._decide_action(subtask, screenshot, error_ctx)
-        else:
-            # 3回連続で完了宣言なら受け入れる（本当に何もない場合の脱出）
-            pass
 
         await self._wait_if_paused()
         low_confidence = (
@@ -1224,11 +1222,8 @@ class TaskSession:
 
     def _actions_since_subtask_start(self) -> list:
         """現在のサブタスク開始後のアクション履歴を返す。"""
-        history = self.loop.context.action_history
-        for i in range(len(history) - 1, -1, -1):
-            if history[i].action.action_type == ActionType.SUBTASK_COMPLETE:
-                return history[i + 1 :]
-        return list(history)
+        ctx = self.loop.context
+        return ctx.action_history[ctx.subtask_action_start :]
 
     def _is_screen_unchanged(self, screenshot: Screenshot) -> bool:
         """前ターンの画面と同一かどうか（低速VMの無変化検出用）。"""
@@ -1384,6 +1379,10 @@ class TaskSession:
             await self._fail("invalid_state", "実行対象のサブタスクがありません")
             return
 
+        criterion = (
+            subtask.expected_outcome.strip() or subtask.description.strip() or self._instruction
+        )
+        record.expected_outcome = criterion
         try:
             screenshot = await self._capture_screenshot()
             evidence = self._calc_readback_evidence()
@@ -1409,7 +1408,7 @@ class TaskSession:
                 try:
                     self.decision_calls += 1
                     judged = await self.decision.verify_completion(
-                        expected_outcome=subtask.expected_outcome,
+                        expected_outcome=criterion,
                         evidence_text="\n".join(
                             filter(
                                 None,
@@ -1447,9 +1446,9 @@ class TaskSession:
             if result is None:
                 result = await self.llm.verify_result(
                     decision,
-                    subtask.expected_outcome,
+                    criterion,
                     screenshot=screenshot,
-                    expected_outcome=subtask.expected_outcome,
+                    expected_outcome=criterion,
                     platform=self._platform(),
                 )
         except TaskLimitError:
@@ -1462,6 +1461,7 @@ class TaskSession:
             raise
 
         self._budget.check()
+        record.verification_success = result.success
         if result.success:
             logger.info("サブタスク達成を確認: %s", subtask.id)
             params = record.action.params or {}
@@ -1498,7 +1498,7 @@ class TaskSession:
         self._pending_error = ErrorContext(
             action=record.action,
             error_message=(
-                f"サブタスクの期待結果を確認できません: {subtask.expected_outcome}。"
+                f"サブタスクの期待結果を確認できません: {criterion}。"
                 f"検証結果: {result.reasoning} {result.evidence}"
             ),
             retry_count=fails,
@@ -1699,7 +1699,8 @@ class TaskSession:
             success = await self._execute_recorded_action(action, plan.reasoning)
             await self._emit_action(action, success)
             if not success:
-                self._pending_error = ErrorContext(action, self.executor.last_error, retries + 1)
+                failed = self.loop.context.action_history[-1]
+                self._pending_error = ErrorContext(failed.action, failed.error_message, retries + 1)
                 await self._emit_state_change()
                 return False
         return True

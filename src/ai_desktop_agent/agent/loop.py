@@ -134,6 +134,7 @@ class AgentLoop:
         def update_plan() -> None:
             self.context.subtasks = subtasks
             self.context.current_subtask_index = completed_count
+            self.context.subtask_action_start = len(self.context.action_history)
             self.context.retry_counts.clear()
 
         self._transition(AgentState.EXECUTING, update=update_plan)

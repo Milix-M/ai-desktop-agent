@@ -472,6 +472,9 @@ class StoredActionItem(BaseModel):
     at: float = 0.0
     reasoning: str = ""
     confidence: float = 1.0
+    subtask_description: str | None = None
+    expected_outcome: str | None = None
+    verification_success: bool | None = None
 
 
 class TaskSummary(BaseModel):
