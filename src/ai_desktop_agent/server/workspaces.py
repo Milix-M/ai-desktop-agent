@@ -298,19 +298,26 @@ class HomeBackups:
             entries = self.manifest(temporary)
             os.replace(temporary, path)
             temporary = None
-            atomic_json(
-                path.with_suffix(".json"),
-                {
-                    "format": 1,
-                    "project": self.project,
-                    "vm_id": vm_id,
-                    "source_id": container.id,
-                    "sha256": digest.hexdigest(),
-                    "bytes": size,
-                    "entries": len(entries),
-                    "created_at": time.time(),
-                },
-            )
+            metadata = path.with_suffix(".json")
+            try:
+                atomic_json(
+                    metadata,
+                    {
+                        "format": 1,
+                        "project": self.project,
+                        "vm_id": vm_id,
+                        "source_id": container.id,
+                        "sha256": digest.hexdigest(),
+                        "bytes": size,
+                        "entries": len(entries),
+                        "created_at": time.time(),
+                    },
+                )
+            except StorageError:
+                # Directory fsync can fail after atomic_json has published a valid pair.
+                if not metadata.exists():
+                    path.unlink(missing_ok=True)
+                raise
             return name
         except (OSError, tarfile.TarError) as error:
             raise StorageError(
@@ -328,7 +335,7 @@ class HomeBackups:
         return str(path)
 
     def manifest(self, source):
-        result, hardlinks, symlinks = {}, {}, set()
+        result, links_to, symlinks = {}, {}, set()
         with tarfile.open(
             fileobj=source if hasattr(source, "read") else None,
             name=None if hasattr(source, "read") else source,
@@ -356,26 +363,26 @@ class HomeBackups:
                     entry.update(type="symlink", target=member.linkname)
                     symlinks.add(path)
                 elif member.islnk():
-                    hardlinks[path] = self._path(member.linkname)
+                    links_to.setdefault(self._path(member.linkname), []).append(path)
                 else:
                     raise StorageError("バックアップに通常ファイル以外の項目があります")
                 result[path] = entry
         for path in result:
             if any(str(parent) in symlinks for parent in PurePosixPath(path).parents):
                 raise StorageError("リンクを経由して書き込むバックアップは復元できません")
-        pending = dict(hardlinks)
-        while pending:
-            resolved = [
-                path
-                for path, target in pending.items()
-                if target in result
-                and target not in pending
-                and result[target].get("type") == "file"
-            ]
-            if not resolved:
-                raise StorageError("バックアップのハードリンクが不正です")
-            for path in resolved:
-                result[path] = dict(result[pending.pop(path)])
+        # Tar may store the data under any one of the names for the same inode.
+        # Identify the entire group so comparison catches split or merged files.
+        for path, entry in result.items():
+            if entry.get("type") != "file" or path not in links_to:
+                continue
+            group = [path]
+            for target in group:
+                group.extend(links_to.pop(target, ()))
+            entry["hardlink_group"] = min(group)
+            for alias in group[1:]:
+                result[alias] = entry.copy()
+        if links_to:
+            raise StorageError("バックアップのハードリンクが不正です")
         if result.get(".", {}).get("type") != "directory":
             raise StorageError("ホームのルート情報がないバックアップは復元できません")
         return result

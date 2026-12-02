@@ -1,6 +1,7 @@
 import io
 import json
 import tarfile
+from contextlib import contextmanager
 from unittest.mock import Mock
 
 import pytest
@@ -102,6 +103,30 @@ def test_archive_limits_abort_without_publishing_a_backup(tmp_path, limits):
     with pytest.raises(StorageError):
         backups.capture(source_for(archive_bytes()), "desktop")
     assert not list(backups.root.iterdir())
+
+
+@pytest.mark.parametrize("metadata_published", [False, True])
+def test_backup_metadata_failure_keeps_only_complete_backups(
+    tmp_path, monkeypatch, metadata_published
+):
+    from ai_desktop_agent.server import workspaces
+
+    backups = HomeBackups(tmp_path, "project")
+    write = workspaces.atomic_json
+
+    def fail(path, data):
+        if metadata_published:
+            write(path, data)
+        raise StorageError("metadata write failed")
+
+    monkeypatch.setattr(workspaces, "atomic_json", fail)
+    with pytest.raises(StorageError, match="metadata write failed"):
+        backups.capture(source_for(archive_bytes()), "desktop")
+    if metadata_published:
+        [metadata] = backups.root.glob("*.json")
+        backups.verified(metadata.stem)
+    else:
+        assert not list(backups.root.iterdir())
 
 
 @pytest.mark.parametrize("mismatch", ["project", "purpose", "driver", "options", "seed"])
@@ -265,3 +290,45 @@ def test_old_network_labels_are_repaired_and_members_reconnected(tmp_path, monke
         assert current.attrs["Labels"]["com.docker.compose.network"] == "env_desktop"
     if failure == "foreign-member":
         assert current is network and not outsider.removed
+
+
+@pytest.mark.parametrize("readback", ["swapped-target", "independent-copy"])
+def test_restored_home_retains_shared_inodes_even_if_archive_order_changes(
+    tmp_path, monkeypatch, readback
+):
+    root = tmp_path / "guest"
+    root.mkdir()
+    first, alias = root / "original", root / "alias"
+    first.write_bytes(b"same bytes")
+    alias.hardlink_to(first)
+
+    def export(*paths):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as tar:
+            tar.add(root, arcname=".", recursive=False)
+            for path in paths:
+                tar.add(path, arcname=path.name)
+        return data.getvalue()
+
+    backups = HomeBackups(tmp_path, "project")
+    name = backups.capture(source_for(export(first, alias)), "desktop")
+    if readback == "independent-copy":
+        alias.unlink()
+        alias.write_bytes(first.read_bytes())
+    target = source_for(export(alias, first))
+    target.exec_run.return_value = (0, b"")
+    target.put_archive.return_value = True
+    volumes = WorkspaceVolumes(_FakeDocker(), "project")
+    volume = volumes.ensure("desktop")
+
+    @contextmanager
+    def helper(_volume):
+        yield target
+
+    monkeypatch.setattr(volumes, "helper", helper)
+    if readback == "independent-copy":
+        with pytest.raises(StorageError, match="一致"):
+            backups.seed(volumes, volume, name)
+    else:
+        backups.seed(volumes, volume, name)
+    target.put_archive.assert_called_once()
