@@ -400,3 +400,38 @@ async def test_invalid_workspace_batch_is_corrected_before_dispatch(tmp_path):
     )
     assert not goal.constraints
     assert not session.loop.context.action_history
+
+
+async def test_exhausted_verification_uses_original_request_and_prior_screen(tmp_path):
+    from tests.test_navigation_guard import screen
+
+    requests = []
+
+    def respond(request):
+        content = json.loads(request.content)["messages"][-1]["content"]
+        requests.append(content)
+        return completion(
+            json.dumps(
+                {
+                    "success": False,
+                    "exhausted": True,
+                    "reasoning": "receipt unavailable",
+                    "evidence": "operation performed; final count unavailable",
+                }
+            )
+        )
+
+    provider = await llm_with_transport(respond)
+    script_pre_verification(provider)
+    store = TaskStore(tmp_path)
+    session = TaskSession(llm=provider, display=FakeDisplayBackend(), store=store, decision=None)
+    session._capture_screenshot = AsyncMock(side_effect=[screen(), screen(modal=False)])
+    assert not await session.run("confirm the receipt without repeating the operation")
+    provider.recover_from_error.assert_not_awaited()
+    assert len(requests) == 1
+    prompt, previous, current = requests[0]
+    assert "confirm the receipt without repeating the operation" in prompt["text"]
+    assert previous["image_url"]["url"] != current["image_url"]["url"]
+    record = store.load(session.id)
+    assert record.stop_reason == "outcome_unverified"
+    assert "final count unavailable" in record.error_message

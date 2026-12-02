@@ -96,6 +96,9 @@ async def test_precision_failure_does_not_move_the_real_pointer_and_safe_crop_co
             }
         else:
             data = initial if len(requests) == 1 else following
+            if mode == "crop-boundary" and len(requests) == 3:
+                # Correct the out-of-bounds click to the last pixel of the 400px crop.
+                data = {**following, "params": {"x": 399, "y": 20}}
             if mode == "nested-thin-crop" and len(requests) == 2:
                 data = {
                     "action_type": "region_select",
@@ -183,7 +186,8 @@ async def test_precision_failure_does_not_move_the_real_pointer_and_safe_crop_co
             assert after == (299, 90)
             assert session.loop.context.action_history[-1].action.params == {"x": 299, "y": 90}
             assert session.loop.context.action_history[-1].success
-            assert session.loop.state == AgentState.VERIFYING and len(requests) == 2
+            assert session.loop.state == AgentState.VERIFYING and len(requests) == 3
+            assert "画像の外" in json.dumps(requests[2]["messages"][-1], ensure_ascii=False)
         elif mode in {"thin-crop", "nested-thin-crop"}:
             assert after == (1277, 330)
             assert session.loop.context.action_history[-1].action.params == {"x": 1277, "y": 330}
