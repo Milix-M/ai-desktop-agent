@@ -5,6 +5,7 @@ type Receipt = { fingerprint: string; requestId: string };
 let memory: Receipt[] = [];
 let storageBroken = false;
 let generation = 0;
+const volatileReceipts = new Map<string, string>();
 
 function pending(): Receipt[] {
   if (!storageBroken) {
@@ -27,33 +28,46 @@ function save(receipts: Receipt[]) {
   catch { storageBroken = true; }
 }
 
-export async function taskSubmissionRetry(attempt: PendingSubmission, forceNew = false): Promise<string> {
-  // Persist only a digest and an opaque retry key; instructions stay out of browser storage.
-  // Secure contexts (HTTPS and localhost) support Web Crypto. The component's in-memory
-  // submission still preserves retries if hashing or session storage is unavailable.
+export function taskSubmissionRetry(attempt: PendingSubmission, forceNew = false): Promise<string> {
+  const payload = JSON.stringify([attempt.instruction, attempt.vmId, attempt.allowVmRestart, ...(attempt.workspace ? [attempt.workspace] : [])]);
+  return submissionRetry(payload, attempt.requestId, forceNew);
+}
+
+// A null candidate only looks up a receipt (for a reservation whose start time has passed).
+export async function submissionRetry<T extends string | null>(payload: string, requestId: T, forceNew = false): Promise<string | T> {
+  // Persist only the digest and opaque ID. Without Web Crypto, retain the pair in this page.
   let fingerprint: string;
   const started = generation;
   try {
-    const payload = JSON.stringify([attempt.instruction, attempt.vmId, attempt.allowVmRestart, ...(attempt.workspace ? [attempt.workspace] : [])]);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
     fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   } catch {
     if (started !== generation) throw new DOMException("ログアウトしました", "AbortError");
-    return attempt.requestId;
+    const existing = volatileReceipts.get(payload);
+    if (existing && !forceNew) return existing;
+    if (requestId) volatileReceipts.set(payload, requestId);
+    return requestId;
   }
   if (started !== generation) throw new DOMException("ログアウトしました", "AbortError");
   const receipts = pending();
   const existing = receipts.find(item => item.fingerprint === fingerprint);
   if (existing && !forceNew) return existing.requestId;
-  save([...receipts.filter(item => item.fingerprint !== fingerprint), { fingerprint, requestId: attempt.requestId }]);
-  return attempt.requestId;
+  const fallback = forceNew ? undefined : volatileReceipts.get(payload);
+  const id: string | T = fallback ?? requestId;
+  if (id) save([...receipts.filter(item => item.fingerprint !== fingerprint), { fingerprint, requestId: id }]);
+  volatileReceipts.delete(payload);
+  return id;
 }
 
 export function forgetTaskSubmission(requestId: string) {
+  for (const [payload, id] of volatileReceipts) {
+    if (id === requestId) volatileReceipts.delete(payload);
+  }
   save(pending().filter(item => item.requestId !== requestId));
 }
 
 export function clearTaskSubmissions() {
   generation++;
+  volatileReceipts.clear();
   save([]);
 }

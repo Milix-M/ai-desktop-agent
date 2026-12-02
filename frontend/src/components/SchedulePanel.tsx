@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { addSchedule, ApiError, deleteSchedule, getSchedules } from "@/lib/api";
+import { forgetTaskSubmission, submissionRetry } from "@/lib/task-submission-retries";
 import type { ScheduleEnvironmentKind, TaskSchedule } from "@/lib/types";
 
 const intervals = new Map([[0, "1回のみ"], [86400, "24時間ごと"], [604800, "7日ごと"]]);
@@ -15,7 +16,7 @@ interface Props {
 }
 
 export default function SchedulePanel({ vmId, onSelectTask }: Props) {
-  const attempt = useRef<{ payload: string; id: string } | null>(null);
+  const submitting = useRef(false);
   const listRequest = useRef<AbortController | null>(null);
   const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState<Target>(vmId ? "existing" : "container");
@@ -52,34 +53,41 @@ export default function SchedulePanel({ vmId, onSelectTask }: Props) {
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (busy || (!targetId && !targetKind)) return;
+    if (busy || submitting.current || (!targetId && !targetKind)) return;
     const runAt = Math.floor(new Date(when).getTime() / 1000);
-    const payload = JSON.stringify([targetId, targetKind, instruction.trim(), runAt, interval]);
-    // Replaying an accepted request is valid even after it has already run.
-    if (!Number.isFinite(runAt) || (attempt.current?.payload !== payload && runAt <= Date.now() / 1000)) {
+    if (!Number.isFinite(runAt)) {
       setError("未来の日時を指定してください");
       return;
     }
+    const payload = JSON.stringify(["schedule", targetId, targetKind, instruction.trim(), runAt, interval]);
+    submitting.current = true;
     setBusy(true);
     setError("");
+    let requestId: string | null = null;
     try {
-      if (attempt.current?.payload !== payload) {
-        const bytes = crypto.getRandomValues(new Uint8Array(16));
-        attempt.current = { payload, id: Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("") };
-      }
-      const accepted = await addSchedule(targetId, instruction.trim(), runAt, interval, attempt.current.id, targetKind);
+      // A reservation can be replayed even after its run time, but only with its original ID.
+      const candidate = runAt > Date.now() / 1000
+        ? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
+        : null;
+      requestId = await submissionRetry(payload, candidate);
+      if (listRequest.current?.signal.aborted) return;
+      if (!requestId) { setError("未来の日時を指定してください"); return; }
+      const accepted = await addSchedule(targetId, instruction.trim(), runAt, interval, requestId, targetKind);
+      if (listRequest.current?.signal.aborted) return;
+      forgetTaskSubmission(requestId);
       listRequest.current?.abort();
       setRows(previous => [...previous.filter(row => row.id !== accepted.id), accepted].sort((a, b) =>
         (a.next_run ?? Number.MAX_SAFE_INTEGER) - (b.next_run ?? Number.MAX_SAFE_INTEGER) || b.run_at - a.run_at));
-      attempt.current = null;
       setInstruction("");
       setWhen("");
     } catch (e) {
-      if (e instanceof ApiError && e.status === 410) attempt.current = null;
+      if (listRequest.current?.signal.aborted) return;
+      if (requestId && e instanceof ApiError && [409, 410, 422].includes(e.status)) forgetTaskSubmission(requestId);
       setError(String(e));
     } finally {
+      submitting.current = false;
       setBusy(false);
-      setRevision(n => n + 1);
+      if (requestId) setRevision(n => n + 1);
     }
   }
 

@@ -317,3 +317,29 @@ async def test_disposable_runs_use_fresh_workspaces_and_keep_history(tmp_path, m
     finally:
         release.set()
         await service.close()
+
+
+async def test_replayed_schedule_creation_reports_the_current_environment_preparation(
+    tmp_path, monkeypatch
+):
+    scheduler = Scheduler(AsyncMock(), tmp_path)
+    scheduler.initialize()
+    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: 100))
+    async with AuthenticatedClient(
+        transport=httpx.ASGITransport(app=server.app), base_url="http://test"
+    ) as api:
+        payload = {
+            "vm_kind": "container",
+            "instruction": "表を作る",
+            "run_at": 200,
+            "request_id": str(uuid4()),
+        }
+        accepted = await api.post("/schedules", json=payload)
+        assert accepted.status_code == 201
+        [item] = await scheduler.list_all()
+        await scheduler.reserve_environment(item)
+        [current] = (await api.get("/schedules")).json()
+        assert current["preparing"] is True
+        replay = await api.post("/schedules", json=payload)
+        assert replay.status_code == 201 and replay.json() == current
