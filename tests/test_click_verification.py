@@ -166,3 +166,25 @@ async def test_verification_without_an_action_does_not_capture_or_request_recove
     assert session.loop.state == AgentState.EXECUTING
     session.display.capture_raw.assert_not_called()
     session.llm.recover_from_error.assert_not_awaited()
+
+
+async def test_still_wait_does_not_start_more_captures_after_a_slow_frame(monkeypatch):
+    from types import SimpleNamespace
+
+    from ai_desktop_agent.actions import executor as module
+    from ai_desktop_agent.actions.executor import ActionExecutor
+    from ai_desktop_agent.vm.fake import FakeDisplayBackend
+
+    now = 0.0
+    display = FakeDisplayBackend()
+    capture = display.capture_raw
+
+    def slow_capture():
+        nonlocal now
+        now += 6
+        return capture()
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(display, "capture_raw", slow_capture)
+    assert await ActionExecutor(display).wait_for_still(timeout=5) is None
+    assert display.screenshots_taken == 1

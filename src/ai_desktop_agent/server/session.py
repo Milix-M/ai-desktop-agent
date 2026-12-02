@@ -748,6 +748,9 @@ class TaskSession:
                 await self._emit_error(self._pending_error.error_message)
                 await self._emit_state_change()
                 return
+        else:
+            # Zoom decisions are mapped and bounded against their own, newer raw frame.
+            decision = self._clamp_decision(decision, screenshot)
 
         if self.executor.cua is not None and decision.action.action_type not in CUA_ACTIONS:
             self.executor.cua.invalidate()
@@ -757,9 +760,6 @@ class TaskSession:
         if decision.action.action_type == ActionType.VM_RESTART:
             await self._execute_vm_restart(decision)
             return
-
-        # 画面内にクランプ（範囲外座標のズレを防ぐ）
-        decision = self._clamp_decision(decision, screenshot)
 
         # 同一アクションの足踏みは待機に置換する（低速VM対策）
         if screen_unchanged and self._is_stuck_repeat(decision.action):
