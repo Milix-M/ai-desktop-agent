@@ -909,8 +909,10 @@ def _connect_vm_display(vm):
     """対象環境に設定された画面操作バックエンドに接続する。"""
     from fastapi import HTTPException
 
+    transport = "VNC"
     try:
         if vm.id == ADB_DEVICE_ID and (serial := os.environ.get("ANDROID_ADB_SERIAL")):
+            transport = "ADB"
             device = AdbDisplay(serial)
             device.connect()
             return device
@@ -918,7 +920,7 @@ def _connect_vm_display(vm):
         display.connect(vm.vnc_host or "vm", 5900)
         return display
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"環境への接続に失敗: {e}") from e
+        raise HTTPException(status_code=502, detail=f"{transport}接続に失敗: {e}") from e
 
 
 @app.get("/vms", response_model=list[VmInfoModel])
