@@ -48,15 +48,21 @@ version_at_least() {
 }
 
 main() {
-  local argument
+  local argument headless=false
+  local -a up_options=()
   for argument in "$@"; do
     case "$argument" in
+      --headless) headless=true; continue ;;
+      --help|-h)
+        printf 'Usage: ./scripts/up.sh [--headless] [docker compose up options]\n  --headless  Run the backend and desktop environment with the web UI stopped.\n'
+        return ;;
       --no-recreate=false|--no-start=false) ;;
       --no-recreate|--no-recreate=*|--no-start|--no-start=*)
         echo 'This update must recreate and start the environment. Remove --no-recreate and --no-start.' >&2
         return 2
         ;;
     esac
+    up_options+=("$argument")
   done
   cd "$(dirname "${BASH_SOURCE[0]}")/.."
   if [[ ! -f .env ]]; then
@@ -107,10 +113,12 @@ main() {
     export VNC_HOST=desktop
     environment=desktop
   fi
+  local -a services=("$environment" backend)
+  if [[ "$headless" == false ]]; then services+=(frontend); fi
   # Build before stopping anything. The guard preserves a verified home backup and
   # holds the update lock through Compose's replacement of the old container.
   docker compose --profile "$profile" build --pull \
-    --build-arg "PACKAGE_REFRESH=$(date -u +%F)" "$environment" backend frontend
+    --build-arg "PACKAGE_REFRESH=$(date -u +%F)" "${services[@]}"
   coproc UPGRADE { docker compose --profile "$profile" run --rm -T --no-deps \
     --entrypoint /app/.venv/bin/python backend \
     -m ai_desktop_agent.server.workspace_migration prepare --profile "$profile"; }
@@ -126,13 +134,17 @@ main() {
     return 1
   fi
   exec {guard_out}<&-
-  if docker compose --profile "$profile" up -d --wait-timeout 300 "$@" --wait "$environment" backend frontend; then
+  if docker compose --profile "$profile" up -d --wait-timeout 300 "${up_options[@]}" --wait "${services[@]}"; then
+    if [[ "$headless" == true ]]; then docker compose --profile "$profile" stop frontend; fi
     printf 'commit\n' >&"$guard_in"
     exec {guard_in}>&-
     wait "$guard_process"
     trap - EXIT
+    if [[ "$headless" == true ]]; then
+      echo 'Headless mode: API and scheduler available at http://127.0.0.1:8081'
+    fi
   else
-    echo 'Startup did not complete. Check docker compose ps -a and docker compose logs backend frontend.' >&2
+    echo 'Startup did not complete. Check docker compose ps -a and docker compose logs backend.' >&2
     return 1
   fi
 }
