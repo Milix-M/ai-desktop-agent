@@ -15,6 +15,7 @@ from ai_desktop_agent.agent.llm.base import LLMProvider
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -92,9 +93,9 @@ async def test_elapsed_request_cannot_authorize_input_completion_or_retry(
     assert saved.execution_usage["usage_complete"] is (response == "success")
     provider_retry_sleep.assert_not_awaited()
     assert asyncio.current_task().cancelling() == 0
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as client:

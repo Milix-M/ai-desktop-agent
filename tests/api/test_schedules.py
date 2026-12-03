@@ -7,8 +7,16 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from ai_desktop_agent.server import (
+    api_models,
+    backend_runtime,
+    schedule_execution,
+    schedules,
+    submissions,
+    task_submission,
+    vm_access,
+)
 from ai_desktop_agent.server import app as server
-from ai_desktop_agent.server import schedules
 from ai_desktop_agent.server.schedules import CreateSchedule, Scheduler
 from tests.http import TEST_ACCESS_KEY, AuthenticatedClient
 
@@ -17,10 +25,10 @@ async def test_schedule_api_dispatch_and_restart(tmp_path, monkeypatch):
     now = 100
     monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: now))
     submit = AsyncMock(return_value=SimpleNamespace(session_id="task-1"))
-    monkeypatch.setattr(server, "create_task", submit)
-    scheduler = Scheduler(server._submit_scheduled_task, tmp_path)
+    monkeypatch.setattr(task_submission, "submit_task", submit)
+    scheduler = Scheduler(schedule_execution._submit_scheduled_task, tmp_path)
     scheduler.initialize()
-    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    monkeypatch.setattr(backend_runtime, "scheduler", scheduler, raising=False)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -42,11 +50,13 @@ async def test_schedule_api_dispatch_and_restart(tmp_path, monkeypatch):
         await scheduler.dispatch_due()
         submit.assert_not_awaited()
         now = 210
-        restarted = Scheduler(server._submit_scheduled_task, tmp_path)
+        restarted = Scheduler(schedule_execution._submit_scheduled_task, tmp_path)
         restarted.initialize()
         await asyncio.gather(restarted.dispatch_due(), restarted.dispatch_due())
         submit.assert_awaited_once_with(
-            server.CreateTaskRequest(vm_id="vm-1", instruction="件数を確認", replace_running=False),
+            api_models.CreateTaskRequest(
+                vm_id="vm-1", instruction="件数を確認", replace_running=False
+            ),
             f"schedule-{item['id']}-200",
         )
         [finished] = (await api.get("/schedules")).json()
@@ -62,7 +72,7 @@ async def test_retry_after_cancel_cannot_recreate_a_future_schedule(tmp_path, mo
     submit = AsyncMock(return_value="rebooked")
     scheduler = Scheduler(submit, tmp_path)
     scheduler.initialize()
-    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    monkeypatch.setattr(backend_runtime, "scheduler", scheduler, raising=False)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -80,7 +90,7 @@ async def test_retry_after_cancel_cannot_recreate_a_future_schedule(tmp_path, mo
 
         restarted = Scheduler(submit, tmp_path)
         restarted.initialize()
-        monkeypatch.setattr(server.app.state, "scheduler", restarted)
+        monkeypatch.setattr(backend_runtime, "scheduler", restarted)
         assert (await api.post("/schedules", json=payload)).status_code == 410
         assert (await api.get("/schedules")).json() == []
         replacement = await api.post("/schedules", json=payload | {"request_id": str(uuid4())})
@@ -157,23 +167,23 @@ async def test_worker_creates_one_history_record_after_interrupted_dispatch(tmp_
     session = TaskSession(
         llm=MockLLMProvider(), display=FakeDisplayBackend(), store=store, decision=None
     )
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_resolve_vm", lambda vm_id: SimpleNamespace(id=vm_id))
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: session.display)
-    monkeypatch.setattr(server, "_create_session", lambda _: session)
-    scheduler = Scheduler(server._submit_scheduled_task, tmp_path)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda vm_id: SimpleNamespace(id=vm_id))
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: session.display)
+    monkeypatch.setattr(backend_runtime, "create_session", lambda _: session)
+    scheduler = Scheduler(schedule_execution._submit_scheduled_task, tmp_path)
     scheduler.initialize()
     item = await scheduler.add(
         CreateSchedule(vm_id="desktop", instruction="画面を確認", run_at=200)
     )
     now = 200
     # Recreate a crash between durable task admission and the schedule update.
-    task_id = await server._submit_scheduled_task(item, f"schedule-{item.id}-200")
+    task_id = await schedule_execution._submit_scheduled_task(item, f"schedule-{item.id}-200")
     await asyncio.wait_for(session._task, 5)
     assert store.load(task_id).state == "completed"
-    restarted = Scheduler(server._submit_scheduled_task, tmp_path)
+    restarted = Scheduler(schedule_execution._submit_scheduled_task, tmp_path)
     worker = asyncio.create_task(restarted.run())
     try:
         async with asyncio.timeout(5):
@@ -227,13 +237,13 @@ async def test_disposable_runs_use_fresh_workspaces_and_keep_history(tmp_path, m
         client=docker, state_file=tmp_path / "vms.json", overlays_dir=str(tmp_path / "vm")
     )
     service = VmCreationService(pool, CreationStore(tmp_path / "requests"))
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_vm_creations", service)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     store = TaskStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: FakeDisplayBackend())
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: FakeDisplayBackend())
     sessions = []
     release = asyncio.Event()
 
@@ -250,16 +260,18 @@ async def test_disposable_runs_use_fresh_workspaces_and_keep_history(tmp_path, m
         sessions.append(session)
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     now = 100
     monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: now))
 
     def start_scheduler():
         scheduler = Scheduler(
-            server._submit_scheduled_task, tmp_path, retire=server._retire_scheduled_environment
+            schedule_execution._submit_scheduled_task,
+            tmp_path,
+            retire=schedule_execution._retire_scheduled_environment,
         )
         scheduler.initialize()
-        monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+        monkeypatch.setattr(backend_runtime, "scheduler", scheduler, raising=False)
         return scheduler
 
     scheduler = start_scheduler()
@@ -274,7 +286,7 @@ async def test_disposable_runs_use_fresh_workspaces_and_keep_history(tmp_path, m
             release.clear()
             await scheduler.dispatch_due()
             run = await scheduler.reserve_environment(item.model_copy(update={"next_run": due}))
-            receipt = await service.wait("creation-" + server.key_digest(run.creation_key))
+            receipt = await service.wait("creation-" + submissions.key_digest(run.creation_key))
             assert receipt.state == "succeeded"
             assert run.vm_id not in vm_ids
             vm_ids.add(run.vm_id)
@@ -285,8 +297,8 @@ async def test_disposable_runs_use_fresh_workspaces_and_keep_history(tmp_path, m
             assert pending.next_run == due and pending.preparing
             assert await scheduler.add(request) == pending
             with pytest.raises(HTTPException, match="予約タスク専用"):
-                await server.create_task(
-                    server.CreateTaskRequest(vm_id=run.vm_id, instruction="別の指示")
+                await task_submission.submit_task(
+                    api_models.CreateTaskRequest(vm_id=run.vm_id, instruction="別の指示")
                 )
             container.attrs["State"]["Health"]["Status"] = "healthy"
             await scheduler.dispatch_due()
@@ -324,7 +336,7 @@ async def test_replayed_schedule_creation_reports_the_current_environment_prepar
 ):
     scheduler = Scheduler(AsyncMock(), tmp_path)
     scheduler.initialize()
-    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    monkeypatch.setattr(backend_runtime, "scheduler", scheduler, raising=False)
     monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: 100))
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
@@ -353,7 +365,7 @@ async def test_manage_schedule_persists_pause_skips_missed_runs_and_preserves_hi
     submit = AsyncMock(return_value="task-9")
     scheduler = Scheduler(submit, tmp_path)
     scheduler.initialize()
-    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    monkeypatch.setattr(backend_runtime, "scheduler", scheduler, raising=False)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -368,7 +380,7 @@ async def test_manage_schedule_persists_pause_skips_missed_runs_and_preserves_hi
         assert stale.status_code == 409
         scheduler = Scheduler(submit, tmp_path)
         scheduler.initialize()
-        monkeypatch.setattr(server.app.state, "scheduler", scheduler)
+        monkeypatch.setattr(backend_runtime, "scheduler", scheduler)
         now = 86400 + 201
         await scheduler.dispatch_due()
         submit.assert_not_awaited()

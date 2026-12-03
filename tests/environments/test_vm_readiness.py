@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
 
-from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.vm_pool import VmPool
 from tests.support.docker_fakes import _FakeContainer, _FakeDocker
 
@@ -24,10 +24,10 @@ def test_tasks_reject_a_running_container_that_is_not_ready(tmp_path, monkeypatc
     client = _FakeDocker()
     environment(client, "desk-waiting", health)
     pool = VmPool(client=client, state_file=tmp_path / "vms.json")
-    monkeypatch.setattr(server, "_pool", pool)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
     pool.prepare_vm = Mock()
     with pytest.raises(HTTPException) as error:
-        server._resolve_vm("desk-waiting")
+        vm_access.resolve_vm("desk-waiting")
     assert error.value.status_code == 409
     pool.prepare_vm.assert_not_called()
 
@@ -53,9 +53,9 @@ def test_ready_and_legacy_environments_remain_available(tmp_path, monkeypatch, h
     client = _FakeDocker()
     environment(client, "desk-ready", health)
     pool = VmPool(client=client, state_file=tmp_path / "vms.json")
-    monkeypatch.setattr(server, "_pool", pool)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
     pool.prepare_vm = Mock()
-    assert server._resolve_vm("desk-ready").id == "desk-ready"
+    assert vm_access.resolve_vm("desk-ready").id == "desk-ready"
 
 
 @pytest.mark.parametrize("health", ["starting", "unhealthy"])
@@ -65,9 +65,9 @@ def test_the_viewer_can_still_inspect_a_running_guest_before_it_is_ready(
     client = _FakeDocker()
     environment(client, "desk-inspect", health)
     pool = VmPool(client=client, state_file=tmp_path / "vms.json")
-    monkeypatch.setattr(server, "_pool", pool)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
     pool.prepare_vm = Mock()
-    assert server._resolve_vm("desk-inspect", require_ready=False).id == "desk-inspect"
+    assert vm_access.resolve_vm("desk-inspect", require_ready=False).id == "desk-inspect"
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from ai_desktop_agent.server import app as server
-from ai_desktop_agent.server import auth
+from ai_desktop_agent.server import auth, backend_runtime
 from ai_desktop_agent.server.auth import COOKIE_NAME, AuthenticationMiddleware
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY
@@ -16,9 +16,9 @@ from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY
 def login_server(tmp_path, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_sessions", {})
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
     return clock
 
 

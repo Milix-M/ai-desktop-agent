@@ -14,6 +14,7 @@ from ai_desktop_agent.agent.budget import ExecutionLimits
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.clipboard import REQUEST, TEXT
@@ -201,9 +202,9 @@ async def test_clipboard_timeout_stops_recovery_before_another_model_decision_or
     assert len(record.actions) == 1 and record.actions[0].success is False
     assert "貼り付け応答がありません" in record.actions[0].error_message
     assert not frames.display.is_connected
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as client:

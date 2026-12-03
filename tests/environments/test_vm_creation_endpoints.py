@@ -4,6 +4,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from tests.http import AuthenticatedClient
 from tests.support.vm_creations import KEY, receipt
 from tests.support.vm_creations import managed as managed
@@ -12,8 +13,8 @@ from tests.support.vm_creations import managed as managed
 @pytest.fixture
 async def api(managed, monkeypatch):
     service, pool, _ = managed
-    monkeypatch.setattr(server, "_vm_creations", service)
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app, raise_app_exceptions=False), base_url="http://test"
     ) as client:

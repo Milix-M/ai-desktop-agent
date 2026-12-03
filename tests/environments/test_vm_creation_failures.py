@@ -408,11 +408,12 @@ async def test_invalid_unicode_environment_names_are_rejected_before_acceptance(
     from httpx import ASGITransport
 
     from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import backend_runtime
     from tests.http import AuthenticatedClient
 
     service, pool, client = managed
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
-    monkeypatch.setattr(server, "_vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
     headers = {"Idempotency-Key": key} if key else {}
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app, raise_app_exceptions=False), base_url="http://test"

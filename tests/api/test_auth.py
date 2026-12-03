@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from ai_desktop_agent.server import app as server
-from ai_desktop_agent.server import auth
+from ai_desktop_agent.server import auth, backend_runtime, vm_access
 from ai_desktop_agent.server.auth import COOKIE_NAME, AccessControl, AuthenticationMiddleware
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY
@@ -15,9 +15,9 @@ from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY
 
 @pytest.fixture
 def api_store(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_sessions", {})
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
 
 
 async def test_management_routes_reject_an_unauthenticated_client_before_validation(api_store):
@@ -164,7 +164,7 @@ async def test_expired_and_pre_restart_sessions_are_not_accepted(api_store, monk
 @pytest.mark.parametrize("path", ["/ws", "/vnc/desktop"])
 def test_unauthenticated_websockets_are_rejected_before_a_desktop_is_opened(path, monkeypatch):
     connect = AsyncMock()
-    monkeypatch.setattr(server, "_resolve_vm", connect)
+    monkeypatch.setattr(vm_access, "resolve_vm", connect)
     from starlette.websockets import WebSocketDisconnect
 
     with (

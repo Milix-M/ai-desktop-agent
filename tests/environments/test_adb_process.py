@@ -233,7 +233,13 @@ async def test_task_submission_drains_initialization_before_connecting_to_the_vm
     from types import SimpleNamespace
 
     from ai_desktop_agent.agent.llm.mock import MockLLMProvider
-    from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import (
+        api_models,
+        backend_runtime,
+        task_submission,
+        vm_access,
+        vm_locks,
+    )
     from ai_desktop_agent.server.android_provision import AndroidProvisioner, ProvisionTarget
     from ai_desktop_agent.server.session import TaskSession
     from ai_desktop_agent.server.store import TaskStore
@@ -257,22 +263,22 @@ async def test_task_submission_drains_initialization_before_connecting_to_the_vm
         return FakeDisplayBackend()
 
     store = TaskStore(tmp_path / "store")
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
-    monkeypatch.setattr(server, "get_store", lambda: store)
-    monkeypatch.setattr(server, "_resolve_vm", lambda _: SimpleNamespace(id="android"))
-    monkeypatch.setattr(server, "_default_vm_id", lambda: "android")
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "get_store", lambda: store)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="android"))
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "android")
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
     monkeypatch.setattr(
-        server,
-        "_create_session",
+        backend_runtime,
+        "create_session",
         lambda display: TaskSession(llm=WaitingLLM(), display=display, store=store),
     )
     provisioner = AndroidProvisioner(
         state_file=tmp_path / "state.json",
         is_running_check=lambda vm: any(
-            s.vm_id == vm and s.is_running for s in server._sessions.values()
+            s.vm_id == vm and s.is_running for s in backend_runtime.sessions.values()
         ),
     )
     monkeypatch.setattr(provisioner, "_targets", lambda: [("android", "android")])
@@ -281,17 +287,19 @@ async def test_task_submission_drains_initialization_before_connecting_to_the_vm
     )
     monkeypatch.setattr(provisioner, "_matches_target", lambda *args: True)
     monkeypatch.setattr(provisioner, "_data_id", lambda _: "stable")
-    monkeypatch.setattr(server, "_android_provisioner", provisioner)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", provisioner)
     await provisioner.start()
     try:
         await wait_file(ready)
-        result = await server.create_task(server.CreateTaskRequest(instruction="画面を確認する"))
+        result = await task_submission.submit_task(
+            api_models.CreateTaskRequest(instruction="画面を確認する")
+        )
         assert result.is_running and result.vm_id == "android"
         await asyncio.to_thread(provisioner.ensure)
         assert provisioner.needs("android")
     finally:
         await provisioner.stop()
-        sessions = list(server._sessions.values())
+        sessions = list(backend_runtime.sessions.values())
         for session in sessions:
             session.stop()
         await asyncio.gather(*(s._task for s in sessions if s._task), return_exceptions=True)

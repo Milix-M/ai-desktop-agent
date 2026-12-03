@@ -22,6 +22,7 @@ from ai_desktop_agent.agent.llm.types import (
 from ai_desktop_agent.agent.state import AgentState, Subtask
 from ai_desktop_agent.privacy import protect, unprotect
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -116,9 +117,9 @@ async def test_verification_failure_is_not_restarted_after_provider_exhaustion_a
     assert [call.args for call in provider_retry_sleep.await_args_list] == (
         [(1.5,), (3.0,)] if expected == 3 else []
     )
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as client:

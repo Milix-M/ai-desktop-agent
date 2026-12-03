@@ -4,6 +4,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.vm_control import VmController
 from tests.http import AuthenticatedClient
 from tests.support.docker_fakes import _FakeContainer, _FakeDocker
@@ -27,13 +28,13 @@ async def test_restart_without_kvm_stops_work_only_for_an_eligible_target(
     client.containers.items.append(container)
     controller = VmController(container_name=container.name, client=client)
     monkeypatch.setattr(controller, "_qmp_status", lambda: None)
-    monkeypatch.setattr(server, "_get_vm_controller", lambda: controller)
+    monkeypatch.setattr(backend_runtime, "vm_controller", lambda: controller)
     stopped = []
 
     async def stop(vm_id):
         stopped.append(vm_id)
 
-    monkeypatch.setattr(server, "_stop_sessions_for_vm", stop)
+    monkeypatch.setattr(vm_access, "stop_sessions_for_vm", stop)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:

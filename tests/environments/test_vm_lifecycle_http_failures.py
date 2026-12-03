@@ -10,6 +10,7 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from tests.http import AuthenticatedClient
 from tests.support.vm_api_concurrency import environments as environments
@@ -62,7 +63,7 @@ async def test_lost_lifecycle_ack_returns_503_without_replay_or_stopping_another
             assert not any((other.started, other.stopped, other.restarted, other.removed))
             if own_session:
                 assert not own_session.is_running and not own_session.display.is_connected
-                saved = server.get_store().load(own_session.id)
+                saved = backend_runtime.get_store().load(own_session.id)
                 assert saved.state == "failed" and saved.stop_reason == "cancelled"
             assert (await api.get("/tasks/" + other_session.id)).status_code == 200
         finally:
@@ -83,13 +84,13 @@ async def test_a_naturally_completed_active_session_can_be_retired_without_losin
                 )
             ),
             display=display,
-            store=server.get_store(),
+            store=backend_runtime.get_store(),
             decision=None,
         )
         made.append(session)
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -102,13 +103,16 @@ async def test_a_naturally_completed_active_session_can_be_retired_without_losin
             await asyncio.wait_for(asyncio.shield(session._task), 5)
             # Completion removes the live registry entry through the real done callback.
             await asyncio.sleep(0)
-            assert server._active_session is session and session.id not in server._sessions
-            before = server.get_store().load(session.id).to_dict()
+            assert (
+                backend_runtime.active_session is session
+                and session.id not in backend_runtime.sessions
+            )
+            before = backend_runtime.get_store().load(session.id).to_dict()
             assert before["state"] == "completed"
             response = await api.post("/vms/desktop/stop")
             assert response.status_code == 200, response.text
-            assert server._active_session is None and not session.display.is_connected
-            assert server.get_store().load(session.id).to_dict() == before
+            assert backend_runtime.active_session is None and not session.display.is_connected
+            assert backend_runtime.get_store().load(session.id).to_dict() == before
         finally:
             await stop_sessions(made)
             pool.close()

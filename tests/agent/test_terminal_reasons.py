@@ -18,6 +18,7 @@ from ai_desktop_agent.agent.llm.types import (
 from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
 from ai_desktop_agent.privacy import protect, unprotect
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server import session as session_module
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -136,9 +137,9 @@ async def test_terminal_reason_survives_reloading_history_and_precedes_notificat
         assert len(completions) == 1 and completions[0][0] is False
         assert completions[0][1].error_message == record.error_message
         assert display.text_inputs == [] and not display.is_connected
-        monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"
         ) as client:

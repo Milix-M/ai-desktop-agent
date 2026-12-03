@@ -8,6 +8,7 @@ from httpx import ASGITransport
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -19,14 +20,14 @@ async def test_pending_start_refuses_deletion_then_remains_controllable_and_can_
     tmp_path, monkeypatch, keyed
 ):
     store = TaskStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_resolve_vm", lambda vm: SimpleNamespace(id=vm))
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda vm: SimpleNamespace(id=vm))
     monkeypatch.setattr(
-        server,
-        "_connect_vm_display",
+        vm_access,
+        "connect_vm_display",
         lambda _: FakeDisplayBackend(screen_width=96, screen_height=64),
     )
     made = []
@@ -45,7 +46,7 @@ async def test_pending_start_refuses_deletion_then_remains_controllable_and_can_
         made.append(session)
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     loop = asyncio.get_running_loop()
     previous_factory = loop.get_task_factory()
     queued, release_start = asyncio.Event(), asyncio.Event()

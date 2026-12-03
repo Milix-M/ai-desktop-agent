@@ -73,6 +73,7 @@ async def test_server_shutdown_closes_sessions_before_the_shared_vnc_runtime(
     tmp_path, monkeypatch, started
 ):
     from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import backend_runtime
     from ai_desktop_agent.server.android_provision import AndroidProvisioner
     from ai_desktop_agent.server.store import TaskStore
     from ai_desktop_agent.server.vm_pool import VmPool
@@ -92,12 +93,12 @@ async def test_server_shutdown_closes_sessions_before_the_shared_vnc_runtime(
     session = TaskSession(llm=llm, display=display)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(
-        server, "_pool", VmPool(client=_FakeDocker(), state_file=tmp_path / "vms.json")
+        backend_runtime, "pool", VmPool(client=_FakeDocker(), state_file=tmp_path / "vms.json")
     )
-    monkeypatch.setattr(server, "_vm_creations", None)
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_sessions", {session.id: session})
-    monkeypatch.setattr(server, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "vm_creations", None)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     monkeypatch.setattr(AndroidProvisioner, "start", AsyncMock())
     monkeypatch.setattr(AndroidProvisioner, "stop", AsyncMock())
 
@@ -112,5 +113,5 @@ async def test_server_shutdown_closes_sessions_before_the_shared_vnc_runtime(
         if started:
             await entered.wait()
     shutdown.assert_called_once()
-    assert not server._sessions
-    assert server._active_session is None
+    assert not backend_runtime.sessions
+    assert backend_runtime.active_session is None

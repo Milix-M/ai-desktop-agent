@@ -7,6 +7,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.vm_control import VmController
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 from tests.http import AuthenticatedClient
@@ -63,7 +64,7 @@ async def test_slow_display_connection_keeps_another_environment_available(
             assert release.wait(10)
         return FakeDisplayBackend()
 
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -89,7 +90,7 @@ async def test_debug_restart_stops_the_explicit_environment_instead_of_the_defau
     _, client, made = environments
     controller = VmController(container_name="ai-desktop-agent-desktop-1", client=client)
     monkeypatch.setattr(controller, "_qmp_status", lambda: None)
-    monkeypatch.setattr(server, "_get_vm_controller", lambda: controller)
+    monkeypatch.setattr(backend_runtime, "vm_controller", lambda: controller)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -125,7 +126,7 @@ async def test_cancelled_operation_still_holds_its_environment_until_docker_fini
     if operation == "restart":
         controller = VmController(client=client)
         monkeypatch.setattr(controller, "_qmp_status", lambda: None)
-        monkeypatch.setattr(server, "_get_vm_controller", lambda: controller)
+        monkeypatch.setattr(backend_runtime, "vm_controller", lambda: controller)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -156,7 +157,7 @@ async def test_cancelled_operation_still_holds_its_environment_until_docker_fini
             await stop_sessions(made)
     assert first.cancelled()
     assert same.result().status_code == (404 if operation == "delete" else 200)
-    assert not server._vm_operations._entries
+    assert not backend_runtime.vm_operations._entries
 
 
 async def test_default_task_revalidates_the_chosen_environment_after_waiting(
@@ -167,7 +168,7 @@ async def test_default_task_revalidates_the_chosen_environment_after_waiting(
     entered, release = threading.Event(), threading.Event()
     chosen = asyncio.Event()
     original = main.stop
-    choose = server._default_vm_id
+    choose = vm_access.default_vm_id
 
     def stop(timeout):
         entered.set()
@@ -182,7 +183,7 @@ async def test_default_task_revalidates_the_chosen_environment_after_waiting(
         return result
 
     monkeypatch.setattr(main, "stop", stop)
-    monkeypatch.setattr(server, "_default_vm_id", select)
+    monkeypatch.setattr(vm_access, "default_vm_id", select)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -204,7 +205,7 @@ async def test_default_task_revalidates_the_chosen_environment_after_waiting(
 
 
 async def test_cancelled_waiter_does_not_replace_the_environment_lock(environments):
-    locks = server._vm_operations
+    locks = backend_runtime.vm_operations
     acquired = asyncio.Event()
 
     async def wait():
@@ -257,13 +258,13 @@ async def test_replay_does_not_wait_for_an_unrelated_environment_operation(
             release.set()
             await asyncio.gather(stopping, *([retry] if retry else []), return_exceptions=True)
             await stop_sessions(made)
-    assert len(made) == 1 and not server._task_submissions._entries
+    assert len(made) == 1 and not backend_runtime.task_submissions._entries
 
 
 async def test_interleaved_start_order_keeps_the_latest_task_active(environments, monkeypatch):
     _, _, made = environments
     entered, release = threading.Event(), threading.Event()
-    store = server.get_store()
+    store = backend_runtime.get_store()
     original = store.reserve_session_order
 
     def reserve():
@@ -303,7 +304,7 @@ async def test_cancelled_task_acceptance_holds_the_vm_until_its_initial_save_fin
 ):
     _, _, made = environments
     entered, release = threading.Event(), threading.Event()
-    store = server.get_store()
+    store = backend_runtime.get_store()
     original = store.save
 
     def save(record):
@@ -338,4 +339,4 @@ async def test_cancelled_task_acceptance_holds_the_vm_until_its_initial_save_fin
             await stop_sessions(made)
     assert first.cancelled()
     assert stopping.result().status_code == 200
-    assert not server._vm_operations._entries
+    assert not backend_runtime.vm_operations._entries

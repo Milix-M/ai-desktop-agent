@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from ai_desktop_agent.agent.budget import ExecutionLimits
 from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AuthenticatedClient
@@ -88,9 +89,9 @@ async def test_metadata_is_rejected_before_real_input_or_completion(
         assert case.split(".")[1].split("-")[0] in record.error_message
         assert all(action.action_type == "subtask_complete" for action in record.actions)
         assert not display.is_connected
-        monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"
         ) as client:

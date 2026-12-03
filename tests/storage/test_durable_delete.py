@@ -8,7 +8,9 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.persistence import StorageError
+from ai_desktop_agent.server.routes import stream_routes
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from ai_desktop_agent.server.submissions import SubmissionGoneError, key_digest, task_id_for
 from tests.http import AuthenticatedClient
@@ -88,10 +90,10 @@ async def test_deletion_waits_for_sync_and_reconciles_overlapping_snapshots(
     store = TaskStore(tmp_path)
     for order, name in enumerate(("previous", "latest"), start=1):
         store.save(TaskRecord(name, "保存する", "completed", vm_id="desktop", session_order=order))
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_snapshot_readers", {})
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "snapshot_readers", {})
     scanned, release_scan = threading.Event(), threading.Event()
     syncing, release_sync = threading.Event(), threading.Event()
     original_scan, original_sync = store.latest_per_vm, os.fsync
@@ -111,7 +113,7 @@ async def test_deletion_waits_for_sync_and_reconciles_overlapping_snapshots(
         original_sync(descriptor)
 
     viewer = Viewer()
-    connection = asyncio.create_task(server.websocket_endpoint(viewer))
+    connection = asyncio.create_task(stream_routes.websocket_endpoint(viewer))
     monkeypatch.setattr(store, "latest_per_vm", scan)
     request = None
     updates = []
@@ -151,5 +153,5 @@ async def test_deletion_waits_for_sync_and_reconciles_overlapping_snapshots(
     }
     assert snapshot["type"] == "snapshot"
     assert [task["session_id"] for task in snapshot["tasks"]] == ["previous"]
-    assert not server._ws_deleted_cbs
-    assert not server._snapshot_readers
+    assert not backend_runtime.ws_deleted_cbs
+    assert not backend_runtime.snapshot_readers

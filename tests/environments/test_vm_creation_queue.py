@@ -8,6 +8,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.vm_creations import CreationStore, VmCreationService
 from ai_desktop_agent.vm import async_io
@@ -19,7 +20,7 @@ from tests.support.vm_concurrency import slow_creation as slow_creation
 async def service(slow_creation, tmp_path, monkeypatch):
     pool = slow_creation[0]
     service = VmCreationService(pool, CreationStore(tmp_path / "requests"))
-    monkeypatch.setattr(server, "_vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
     yield service
     await service.close()
 

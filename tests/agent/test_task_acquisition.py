@@ -6,7 +6,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
-from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import (
+    api_models,
+    backend_runtime,
+    task_submission,
+    vm_access,
+    vm_locks,
+)
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -14,13 +20,13 @@ from ai_desktop_agent.vm.fake import FakeDisplayBackend
 
 @pytest.fixture
 def isolated_server(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_resolve_vm", lambda _: SimpleNamespace(id="desktop"))
-    monkeypatch.setattr(server, "_default_vm_id", lambda: "desktop")
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="desktop"))
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "desktop")
 
 
 @pytest.mark.parametrize("phase", ["connect", "session"])
@@ -52,10 +58,10 @@ async def test_cancelled_submission_closes_resources_created_by_its_worker(
             block()
         return session
 
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     request = asyncio.create_task(
-        server.create_task(server.CreateTaskRequest(instruction="画面を確認する"))
+        task_submission.submit_task(api_models.CreateTaskRequest(instruction="画面を確認する"))
     )
     try:
         assert await asyncio.to_thread(entered.wait, 1)
@@ -69,8 +75,8 @@ async def test_cancelled_submission_closes_resources_created_by_its_worker(
     assert request.cancelled()
     assert not display.is_connected
     display.disconnect.assert_called_once()
-    assert not server._sessions
-    assert server._active_session is None
+    assert not backend_runtime.sessions
+    assert backend_runtime.active_session is None
     if phase == "session":
         assert len(made) == 1
         assert made[0]._task is None
@@ -109,12 +115,14 @@ async def test_cancelled_connection_is_closed_before_another_submission_starts(
         async def understand_instruction(self, *args, **kwargs):
             await asyncio.Event().wait()
 
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
     monkeypatch.setattr(
-        server, "_create_session", lambda display: TaskSession(llm=WaitingLLM(), display=display)
+        backend_runtime,
+        "create_session",
+        lambda display: TaskSession(llm=WaitingLLM(), display=display),
     )
     first_request = asyncio.create_task(
-        server.create_task(server.CreateTaskRequest(instruction="画面を確認する"))
+        task_submission.submit_task(api_models.CreateTaskRequest(instruction="画面を確認する"))
     )
     second_request = None
     try:
@@ -123,7 +131,7 @@ async def test_cancelled_connection_is_closed_before_another_submission_starts(
         finish_connect.set()
         assert await asyncio.to_thread(closing.wait, 1)
         second_request = asyncio.create_task(
-            server.create_task(server.CreateTaskRequest(instruction="画面を確認する"))
+            task_submission.submit_task(api_models.CreateTaskRequest(instruction="画面を確認する"))
         )
         first_request.cancel()
         await asyncio.sleep(0.02)
@@ -136,7 +144,7 @@ async def test_cancelled_connection_is_closed_before_another_submission_starts(
         await asyncio.gather(first_request, return_exceptions=True)
         if second_request:
             await second_request
-        session = server._active_session
+        session = backend_runtime.active_session
         if session:
             session.stop()
             await asyncio.gather(session._task, return_exceptions=True)
@@ -162,10 +170,10 @@ async def test_repeated_cancellation_waits_for_provider_cleanup(isolated_server,
         assert finish_construction.wait(3)
         return session
 
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: display)
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: display)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     request = asyncio.create_task(
-        server.create_task(server.CreateTaskRequest(instruction="画面を確認する"))
+        task_submission.submit_task(api_models.CreateTaskRequest(instruction="画面を確認する"))
     )
     try:
         assert await asyncio.to_thread(constructing.wait, 1)
@@ -175,7 +183,7 @@ async def test_repeated_cancellation_waits_for_provider_cleanup(isolated_server,
         request.cancel()
         await asyncio.sleep(0)
         assert not request.done()
-        assert server._vm_operations.locked("desktop")
+        assert backend_runtime.vm_operations.locked("desktop")
     finally:
         finish_construction.set()
         finish_close.set()
@@ -183,4 +191,4 @@ async def test_repeated_cancellation_waits_for_provider_cleanup(isolated_server,
     assert request.cancelled()
     assert not display.is_connected
     provider.aclose.assert_awaited_once()
-    assert not server._vm_operations.locked("desktop")
+    assert not backend_runtime.vm_operations.locked("desktop")

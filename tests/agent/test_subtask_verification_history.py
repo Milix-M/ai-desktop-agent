@@ -13,6 +13,7 @@ from ai_desktop_agent.agent.llm.types import (
 )
 from ai_desktop_agent.agent.state import AgentState
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -56,7 +57,7 @@ async def test_rejected_then_accepted_completion_preserves_attempts_and_model_co
     ]
     reviewed = build_verify_cases(rows, {cases[0].id: {"label": True}})
     assert reviewed[0].label and not reviewed[0].weak
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as client:

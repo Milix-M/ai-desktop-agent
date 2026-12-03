@@ -4,6 +4,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server_app
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.vm_control import (
     DockerUnavailableError,
     VmController,
@@ -97,13 +98,13 @@ class TestVmControllerRestart:
 def _vm_app(monkeypatch):
     """_get_vm_controller をフェイクに差し替える。"""
     monkeypatch.setenv("USE_KVM", "true")
-    server_app._active_session = None
+    backend_runtime.active_session = None
     fake = VmController(client=_FakeDockerClient([_FakeContainer()]))
-    orig = server_app._get_vm_controller
-    server_app._get_vm_controller = lambda: fake
+    orig = backend_runtime.vm_controller
+    backend_runtime.vm_controller = lambda: fake
     yield fake
-    server_app._get_vm_controller = orig
-    server_app._active_session = None
+    backend_runtime.vm_controller = orig
+    backend_runtime.active_session = None
 
 
 @pytest.mark.asyncio
@@ -125,7 +126,7 @@ class TestVmEndpoints:
             assert resp.json()["status"] == "restarting"
 
     async def test_status_503_without_docker(self):
-        orig = server_app._get_vm_controller
+        orig = backend_runtime.vm_controller
 
         class _Dead:
             def target_vm_id(self):
@@ -137,7 +138,7 @@ class TestVmEndpoints:
             def restart(self):
                 raise DockerUnavailableError("no socket")
 
-        server_app._get_vm_controller = lambda: _Dead()
+        backend_runtime.vm_controller = lambda: _Dead()
         try:
             transport = ASGITransport(app=server_app.app)
             async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -146,7 +147,7 @@ class TestVmEndpoints:
                 resp2 = await client.post("/vm/restart")
                 assert resp2.status_code == 503
         finally:
-            server_app._get_vm_controller = orig
+            backend_runtime.vm_controller = orig
 
 
 def test_status_info_defaults():

@@ -15,6 +15,7 @@ from ai_desktop_agent.agent.budget import ExecutionLimits
 from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
 from ai_desktop_agent.agent.llm.types import DecompositionResult
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AuthenticatedClient
@@ -147,9 +148,9 @@ async def test_a_late_model_response_cannot_type_or_complete_a_real_subtask(
         assert "inspect the report" in saved.error_message and saved.current_subtask_index == 0
         assert all(action.action_type == "subtask_complete" for action in saved.actions)
         assert not display.is_connected
-        monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"
         ) as client:

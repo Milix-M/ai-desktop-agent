@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
-from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access, vm_locks
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.server.vm_pool import VmPool
@@ -25,14 +25,14 @@ def environments(tmp_path, monkeypatch):
         )
         client.containers.items.append(container)
     pool = VmPool(client=client, state_file=tmp_path / "vms.json")
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path / "tasks"))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
-    monkeypatch.setattr(server, "_task_submissions", server.AsyncKeyedLocks())
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: FakeDisplayBackend())
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path / "tasks"))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "task_submissions", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: FakeDisplayBackend())
     made = []
 
     class WaitingLLM(MockLLMProvider):
@@ -40,11 +40,11 @@ def environments(tmp_path, monkeypatch):
             await asyncio.Event().wait()
 
     def create(display):
-        session = TaskSession(llm=WaitingLLM(), display=display, store=server.get_store())
+        session = TaskSession(llm=WaitingLLM(), display=display, store=backend_runtime.get_store())
         made.append(session)
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     return pool, client, made
 
 

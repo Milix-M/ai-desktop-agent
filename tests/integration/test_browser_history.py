@@ -13,7 +13,9 @@ import pytest
 import uvicorn
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.browser_access import ALLOWED_ORIGINS
+from ai_desktop_agent.server.routes import stream_routes
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from ai_desktop_agent.server.vm_pool import VmInfo
 from ai_desktop_agent.server.websocket_protocol import AgentWebSocketProtocol
@@ -41,13 +43,15 @@ async def test_lost_history_deletion_is_visible_and_retry_accepts_an_already_rem
         session_order=1,
     )
     store.save(record)
-    monkeypatch.setattr(server, "_store", store)
+    monkeypatch.setattr(backend_runtime, "store", store)
     monkeypatch.setattr(
-        server, "_pool", SimpleNamespace(list_vms=lambda: [], isolate_environments=lambda: None)
+        backend_runtime,
+        "pool",
+        SimpleNamespace(list_vms=lambda: [], isolate_environments=lambda: None),
     )
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
     origins = ALLOWED_ORIGINS[:]
     ALLOWED_ORIGINS.append(frontend)
     listener = socket.socket()
@@ -205,10 +209,10 @@ async def test_malformed_http_records_preserve_history_selection_and_the_unsent_
         kind="container",
         vnc_host="desktop",
     )
-    monkeypatch.setattr(server, "_store", store)
+    monkeypatch.setattr(backend_runtime, "store", store)
     monkeypatch.setattr(
-        server,
-        "_pool",
+        backend_runtime,
+        "pool",
         SimpleNamespace(
             list_vms=lambda: [vm],
             get_instance=lambda _: None,
@@ -217,10 +221,10 @@ async def test_malformed_http_records_preserve_history_selection_and_the_unsent_
             prepare_vm=lambda _: None,
         ),
     )
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_default_vm_id", lambda: "desktop")
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "desktop")
 
     @asynccontextmanager
     async def controller():
@@ -230,7 +234,7 @@ async def test_malformed_http_records_preserve_history_selection_and_the_unsent_
             )
         )
 
-    monkeypatch.setattr(server, "_controller_connection", controller)
+    monkeypatch.setattr(stream_routes, "_controller_connection", controller)
     faults = {"detail": "null", "lists": False, "login": True}
 
     async def faulty_api(scope, receive, send):

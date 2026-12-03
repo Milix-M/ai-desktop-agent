@@ -13,6 +13,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.vm_pool import VmPool
 from ai_desktop_agent.server.workspaces import HOME, LABEL_HELPER, LABEL_HOME, WorkspaceVolumes
 from tests.http import AuthenticatedClient
@@ -140,7 +141,7 @@ def engine(tmp_path, monkeypatch):
     pool._save_state("and-away", {"name": "別ネットワーク"})
     # This upstream models discovery reads; network mutations have separate integration tests.
     monkeypatch.setattr(pool, "isolate_environments", lambda: None)
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
     try:
         yield state, records, client, pool
     finally:

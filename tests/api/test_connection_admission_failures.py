@@ -11,6 +11,7 @@ from vncdotool import api as vnc_api
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.vnc_transport import ManagedVNCFactory, ManagedVNCProxy
@@ -24,12 +25,12 @@ async def test_failed_vnc_admission_returns_502_and_the_same_request_can_recover
 ):
     successful_proxy, protocol = connected
     store = TaskStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
     monkeypatch.setattr(
-        server, "_resolve_vm", lambda vm: SimpleNamespace(id=vm, vnc_host="desktop")
+        vm_access, "resolve_vm", lambda vm: SimpleNamespace(id=vm, vnc_host="desktop")
     )
     attempts, failed_proxies, made = [], [], []
     completed = asyncio.Event()
@@ -51,7 +52,7 @@ async def test_failed_vnc_admission_returns_502_and_the_same_request_can_recover
         return session
 
     monkeypatch.setattr(vnc_api, "connect", connect)
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     try:
         async with AuthenticatedClient(
             transport=ASGITransport(app=server.app), base_url="http://test"
@@ -62,7 +63,7 @@ async def test_failed_vnc_admission_returns_502_and_the_same_request_can_recover
             assert failed.status_code == 502 and "VNC接続に失敗" in failed.json()["detail"]
             assert len(attempts) == 1 and failed_proxies[0].closed
             assert not made and store.list(limit=None) == []
-            assert server._sessions == {} and server._active_session is None
+            assert backend_runtime.sessions == {} and backend_runtime.active_session is None
 
             accepted = await client.post("/tasks", json=payload, headers=headers)
             assert accepted.status_code == 200, accepted.text

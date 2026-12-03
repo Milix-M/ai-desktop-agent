@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.store import TaskRecord
 from tests.http import AUTH_HEADERS
 from tests.support.websocket_snapshot import store as store
@@ -25,10 +26,10 @@ def test_unreadable_task_order_closes_with_1011_and_reconnects_after_repair(stor
             ws.receive_json()
         assert disconnected.value.code == 1011
     for callbacks in (
-        server._ws_state_cbs,
-        server._ws_action_cbs,
-        server._ws_error_cbs,
-        server._ws_complete_cbs,
+        backend_runtime.ws_state_cbs,
+        backend_runtime.ws_action_cbs,
+        backend_runtime.ws_error_cbs,
+        backend_runtime.ws_complete_cbs,
     ):
         assert callbacks == []
     assert store.load(record.id).success is True
@@ -42,5 +43,5 @@ def test_unreadable_task_order_closes_with_1011_and_reconnects_after_repair(stor
         assert snapshot["tasks"][0]["state"] == "completed"
         ws.send_text("ping")
         assert ws.receive_json() == {"type": "pong"}
-    assert not server._ws_state_cbs and not server._ws_action_cbs
-    assert not server._ws_error_cbs and not server._ws_complete_cbs
+    assert not backend_runtime.ws_state_cbs and not backend_runtime.ws_action_cbs
+    assert not backend_runtime.ws_error_cbs and not backend_runtime.ws_complete_cbs

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from ai_desktop_agent.server import api_models, task_submission
 from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server.request_limits import RequestBodyLimitMiddleware
 from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY
@@ -70,7 +71,7 @@ async def test_a_stalled_body_is_rejected_without_starting_task_side_effects(
     monkeypatch, advance_task_clock
 ):
     start = AsyncMock()
-    monkeypatch.setattr(server, "_start_task_on_vm", start)
+    monkeypatch.setattr(task_submission, "_start_task_on_vm", start)
     entered = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -123,7 +124,7 @@ async def test_authentication_still_rejects_a_protected_request_before_reading_i
 async def test_the_full_instruction_limit_still_accepts_escaped_unicode(monkeypatch, character):
     instruction = character * 20000
     start = AsyncMock(
-        return_value=server.TaskStatus(
+        return_value=api_models.TaskStatus(
             session_id="accepted",
             state="completed",
             is_running=False,
@@ -132,7 +133,7 @@ async def test_the_full_instruction_limit_still_accepts_escaped_unicode(monkeypa
             failure_count=0,
         )
     )
-    monkeypatch.setattr(server, "_create_new_task", start)
+    monkeypatch.setattr(task_submission, "_create_new_task", start)
     body = json.dumps({"instruction": instruction}, ensure_ascii=True).encode()
     assert len(body) < MAX_BODY
     async with AsyncClient(transport=ASGITransport(app=server.app), base_url="http://test") as api:

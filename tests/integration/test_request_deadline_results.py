@@ -16,6 +16,7 @@ from openai import AsyncOpenAI
 from ai_desktop_agent.agent.budget import ExecutionLimits
 from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AuthenticatedClient
@@ -130,9 +131,9 @@ async def test_expired_response_processing_stops_before_guest_input_completion_o
         assert record.current_subtask_index == 0 and calls.count(phase) == 1
         assert not display.is_connected
         provider_retry_sleep.assert_not_awaited()
-        monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"
         ) as client:

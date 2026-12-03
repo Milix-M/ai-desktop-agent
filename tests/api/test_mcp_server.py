@@ -8,6 +8,7 @@ import uvicorn
 
 from ai_desktop_agent.agent.output import TaskOutput
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, task_events, task_submission
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from tests.http import TEST_ACCESS_KEY
 
@@ -17,7 +18,7 @@ async def test_stdio_client_can_start_and_read_a_task(tmp_path, monkeypatch):
     from mcp.client.stdio import stdio_client
 
     store = TaskStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
+    monkeypatch.setattr(backend_runtime, "store", store)
     submissions = []
 
     async def submit(request, claim):
@@ -34,9 +35,9 @@ async def test_stdio_client_can_start_and_read_a_task(tmp_path, monkeypatch):
                 request_fingerprint=claim.fingerprint,
             )
         )
-        return server._stored_status(store.load(claim.task_id))
+        return task_events.stored_status(store.load(claim.task_id))
 
-    monkeypatch.setattr(server, "_create_new_task", submit)
+    monkeypatch.setattr(task_submission, "_create_new_task", submit)
     uvicorn_server = uvicorn.Server(
         uvicorn.Config(
             server.app, lifespan="off", ws="none", log_level="warning", proxy_headers=False

@@ -12,6 +12,7 @@ import pytest
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access, vm_locks
 from ai_desktop_agent.server import persistence as module
 from ai_desktop_agent.server.persistence import (
     StorageError,
@@ -190,13 +191,13 @@ async def test_task_api_reports_a_stream_lock_failure_without_starting_or_leakin
     store = TaskStore(tmp_path)
     store.save(TaskRecord("kept", "saved report", "completed"))
     sessions, descriptors = [], []
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
-    monkeypatch.setattr(server, "_resolve_vm", lambda _: VmInfo("desktop", "desktop", "running"))
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: FakeDisplayBackend())
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: VmInfo("desktop", "desktop", "running"))
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: FakeDisplayBackend())
 
     def create(display):
         model = MockLLMProvider()
@@ -205,7 +206,7 @@ async def test_task_api_reports_a_stream_lock_failure_without_starting_or_leakin
         sessions.append(session)
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     fdopen = module.os.fdopen
 
     def unavailable(descriptor, *args, **kwargs):
@@ -230,7 +231,7 @@ async def test_task_api_reports_a_stream_lock_failure_without_starting_or_leakin
         assert len(sessions) == 1 and not sessions[0].display.is_connected
         sessions[0].llm.aclose.assert_awaited_once()
         assert sessions[0].llm.decide_call_count == 0
-        assert not server._sessions and server._active_session is None
+        assert not backend_runtime.sessions and backend_runtime.active_session is None
         assert [record.id for record in store.list()] == ["kept"]
     finally:
         for descriptor, identity in descriptors:

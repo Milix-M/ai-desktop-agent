@@ -10,8 +10,10 @@ from httpx import ASGITransport
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
+from ai_desktop_agent.server import api_models, backend_runtime, task_submission, vm_access
 from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server.persistence import StorageError
+from ai_desktop_agent.server.routes import task_routes
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import StoredAction, TaskRecord, TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -61,9 +63,9 @@ async def test_history_access_does_not_block_other_requests(tmp_path, monkeypatc
         return original(task_id)
 
     monkeypatch.setattr(store, operation, blocked)
-    monkeypatch.setattr(server, "get_store", lambda: store)
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_sessions", {})
+    monkeypatch.setattr(backend_runtime, "get_store", lambda: store)
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
     timer = threading.Timer(0.5, release.set)
     timer.start()
     async with AuthenticatedClient(
@@ -123,7 +125,7 @@ async def test_invalid_history_cannot_break_the_list_or_detail_endpoint(
     broken[field] = value
     (store._dir / "broken.json").write_text(json.dumps(broken))
     store.save(TaskRecord("valid", "保存する", "completed"))
-    monkeypatch.setattr(server, "get_store", lambda: store)
+    monkeypatch.setattr(backend_runtime, "get_store", lambda: store)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -146,14 +148,14 @@ async def test_deleting_a_task_drains_its_pending_save_before_unlink(tmp_path, m
 
     store.save = save
     session = TaskSession(llm=MockLLMProvider(), display=FakeDisplayBackend(), store=store)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {session.id: session})
-    monkeypatch.setattr(server, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     startup = asyncio.create_task(session.start_async("保存する"))
     deletion = None
     try:
         assert await asyncio.to_thread(entered.wait, 1)
-        deletion = asyncio.create_task(server.delete_task(session.id))
+        deletion = asyncio.create_task(task_routes.delete_task(session.id))
         await asyncio.sleep(0.02)
         assert not deletion.done()
         assert store.load(session.id) is None
@@ -181,15 +183,17 @@ async def test_initial_save_failure_is_reported_without_calling_the_model(tmp_pa
         raise StorageError("disk full")
 
     store.save = fail
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_connect_vm_display", lambda vm: display)
-    monkeypatch.setattr(server, "_create_session", lambda display: session)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda vm: display)
+    monkeypatch.setattr(backend_runtime, "create_session", lambda display: session)
     vm = SimpleNamespace(id="desktop")
     with pytest.raises(StorageError):
-        await server._start_task_on_vm(server.CreateTaskRequest(instruction="保存する"), vm)
+        await task_submission._start_task_on_vm(
+            api_models.CreateTaskRequest(instruction="保存する"), vm
+        )
     await asyncio.sleep(0)
-    assert not server._sessions
+    assert not backend_runtime.sessions
     assert session.loop.state == AgentState.FAILED
     assert not display.is_connected
     llm.understand_instruction.assert_not_called()
@@ -213,7 +217,7 @@ async def test_pause_save_failure_returns_503_and_stops_the_owner(tmp_path, monk
         await asyncio.Event().wait()
 
     session._execute_phase = wait
-    monkeypatch.setattr(server, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     await session.start_async("保存する")
     await asyncio.wait_for(executing.wait(), 1)
     async with AuthenticatedClient(
@@ -412,7 +416,7 @@ async def test_history_io_failure_can_be_retried_without_reporting_data_loss(tmp
             raise OSError("disk read error")
         return original(entry)
 
-    monkeypatch.setattr(server, "get_store", lambda: store)
+    monkeypatch.setattr(backend_runtime, "get_store", lambda: store)
     with monkeypatch.context() as fault:
         fault.setattr(storage, "_read_json", fail_read)
         async with AuthenticatedClient(

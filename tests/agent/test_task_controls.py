@@ -4,14 +4,15 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from tests.http import AuthenticatedClient
 
 
 @pytest.fixture
 def replacement_session(monkeypatch):
     session = Mock(id="replacement", vm_id="desktop", is_running=True, manual_input=None)
-    monkeypatch.setattr(server, "_sessions", {session.id: session})
-    monkeypatch.setattr(server, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     return session
 
 
@@ -33,8 +34,8 @@ async def test_a_delayed_control_cannot_affect_a_replacement_task(
 
 @pytest.mark.parametrize("action", ["pause", "resume", "stop"])
 async def test_a_control_for_a_disappeared_task_is_a_conflict(monkeypatch, action):
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:

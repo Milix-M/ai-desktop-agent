@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, persistence, task_events
 from tests.support.snapshot_races import snapshot_server as snapshot_server
 
 
@@ -19,7 +19,7 @@ async def blocked_scan(store, monkeypatch, *, read_before_gate=True):
         return records if read_before_gate else original()
 
     monkeypatch.setattr(store, "latest_per_vm", scan)
-    task = asyncio.create_task(server._task_snapshot())
+    task = asyncio.create_task(task_events.task_snapshot())
     assert await asyncio.to_thread(entered.wait, 2)
     return task, release
 
@@ -58,7 +58,7 @@ async def test_snapshot_keeps_completion_on_another_vm_during_its_disk_scan(
     try:
         first.finish.set()
         await first._task
-        assert first.id not in server._sessions
+        assert first.id not in backend_runtime.sessions
     finally:
         release.set()
     states = {task.vm_id: task for task in await snapshot}
@@ -196,7 +196,7 @@ async def test_snapshot_handles_another_deletion_and_new_completion_during_recon
         return records
 
     monkeypatch.setattr(store, "latest_per_vm", scan)
-    snapshot = asyncio.create_task(server._task_snapshot())
+    snapshot = asyncio.create_task(task_events.task_snapshot())
     try:
         assert await asyncio.to_thread(entered[0].wait, 2)
         assert (await api.delete("/tasks/" + finished[2].id)).status_code == 200
@@ -215,7 +215,7 @@ async def test_snapshot_handles_another_deletion_and_new_completion_during_recon
     assert states["A"].session_id == finished[0].id
     assert states["C"].session_id == newest.id and states["C"].state == "completed"
     assert states["B"].is_running and states["D"].is_running
-    assert not server._snapshot_readers
+    assert not backend_runtime.snapshot_readers
 
 
 @pytest.mark.parametrize("outcome", ["cancel", "error"])
@@ -241,7 +241,7 @@ async def test_snapshot_reconciliation_releases_tracking_on_cancellation_or_erro
         return records
 
     monkeypatch.setattr(store, "latest_per_vm", scan)
-    snapshot = asyncio.create_task(server._task_snapshot())
+    snapshot = asyncio.create_task(task_events.task_snapshot())
     try:
         assert await asyncio.to_thread(entered[0].wait, 2)
         assert (await api.delete("/tasks/" + removed.id)).status_code == 200
@@ -256,7 +256,7 @@ async def test_snapshot_reconciliation_releases_tracking_on_cancellation_or_erro
             release[1].set()
             with pytest.raises(OSError, match="reconciliation failed"):
                 await snapshot
-        assert not server._snapshot_readers
+        assert not backend_runtime.snapshot_readers
     finally:
         for event in release:
             event.set()
@@ -309,15 +309,15 @@ async def test_overlapping_snapshots_keep_independent_change_tracking(snapshot_s
         return records
 
     monkeypatch.setattr(store, "latest_per_vm", scan)
-    first = asyncio.create_task(server._task_snapshot())
+    first = asyncio.create_task(task_events.task_snapshot())
     second = None
     try:
         assert await asyncio.to_thread(entered[0].wait, 2)
-        second = asyncio.create_task(server._task_snapshot())
+        second = asyncio.create_task(task_events.task_snapshot())
         assert await asyncio.to_thread(entered[1].wait, 2)
         release[0].set()
         await first
-        assert len(server._snapshot_readers) == 1
+        assert len(backend_runtime.snapshot_readers) == 1
         finished = await start("A")
         finished.finish.set()
         await finished._task
@@ -328,7 +328,7 @@ async def test_overlapping_snapshots_keep_independent_change_tracking(snapshot_s
         await asyncio.gather(first, *([second] if second else []), return_exceptions=True)
     states = {task.vm_id: task for task in second.result()}
     assert states["A"].session_id == finished.id and states["A"].state == "completed"
-    assert not server._snapshot_readers
+    assert not backend_runtime.snapshot_readers
 
 
 async def test_cancelling_a_snapshot_releases_its_tracking_while_disk_io_drains(
@@ -340,7 +340,7 @@ async def test_cancelling_a_snapshot_releases_its_tracking_while_disk_io_drains(
     try:
         snapshot.cancel()
         await asyncio.gather(snapshot, return_exceptions=True)
-        assert not server._snapshot_readers
+        assert not backend_runtime.snapshot_readers
     finally:
         release.set()
 
@@ -354,8 +354,8 @@ async def test_failed_history_scan_releases_its_tracking(snapshot_server, monkey
 
     monkeypatch.setattr(store, "latest_per_vm", fail)
     with pytest.raises(OSError, match="disk read failure"):
-        await server._task_snapshot()
-    assert not server._snapshot_readers
+        await task_events.task_snapshot()
+    assert not backend_runtime.snapshot_readers
 
 
 async def test_deleting_latest_task_keeps_earlier_live_vm_reachable_without_vm_id(
@@ -382,7 +382,7 @@ async def test_failed_replacement_reservation_preserves_the_current_task(
     with monkeypatch.context() as temporary:
 
         def unavailable():
-            raise server.StorageError("開始順を保存できません")
+            raise persistence.StorageError("開始順を保存できません")
 
         temporary.setattr(store, "reserve_session_order", unavailable)
         failed = await api.post("/tasks", json={"instruction": "次の作業", "vm_id": "A"})

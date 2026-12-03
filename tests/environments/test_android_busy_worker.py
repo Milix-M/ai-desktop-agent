@@ -8,6 +8,7 @@ import threading
 import httpx
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from tests.http import AuthenticatedClient
 from tests.support.android_task_handover import backend as backend
 
@@ -52,13 +53,16 @@ async def test_completed_task_deletion_during_worker_lookup_defers_setup_and_rec
             assert stopped.status_code == 200
             await asyncio.gather(watched._task, return_exceptions=True)
             await asyncio.sleep(0)
-            assert watched.id not in server._sessions and server._active_session is watched
+            assert (
+                watched.id not in backend_runtime.sessions
+                and backend_runtime.active_session is watched
+            )
             monkeypatch.setattr(server, "getattr", observed_getattr, raising=False)
             worker = asyncio.create_task(asyncio.to_thread(setup.ensure))
             try:
                 assert await asyncio.to_thread(entered.wait, 2)
                 removed = await api.delete("/tasks/" + watched.id)
-                assert removed.status_code == 200 and server._active_session is None
+                assert removed.status_code == 200 and backend_runtime.active_session is None
                 release.set()
                 await asyncio.wait_for(asyncio.shield(worker), 3)
                 assert backend.attempts == ["and-other"]

@@ -12,6 +12,7 @@ from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import DecompositionResult
 from ai_desktop_agent.agent.state import AgentState, Subtask
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -39,9 +40,9 @@ def make_session(tmp_path, outcome, *, seconds=5, store=None):
 
 
 async def saved_detail(tmp_path, session, monkeypatch):
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as client:
@@ -79,9 +80,9 @@ async def test_http_stop_during_terminal_delivery_preserves_the_saved_result_and
 
     session.on_state_change(changed)
     session.on_complete(complete)
-    monkeypatch.setattr(server, "_store", session._store)
-    monkeypatch.setattr(server, "_sessions", {session.id: session})
-    monkeypatch.setattr(server, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "store", session._store)
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     if mode == "background":
         await session.start_async("inspect without entering text")
         task = session._task

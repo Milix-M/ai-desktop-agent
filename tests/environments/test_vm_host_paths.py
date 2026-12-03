@@ -9,6 +9,7 @@ from httpx import ASGITransport
 from requests.exceptions import ReadTimeout
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_locks
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.vm_pool import VmPool
 from tests.http import AuthenticatedClient
@@ -28,8 +29,8 @@ def environment(tmp_path, monkeypatch):
     pool = VmPool(
         client=client, state_file=tmp_path / "state.json", overlays_dir=str(tmp_path / "view")
     )
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
     return pool, client
 
 

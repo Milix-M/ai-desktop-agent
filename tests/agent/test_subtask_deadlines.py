@@ -23,6 +23,7 @@ from ai_desktop_agent.agent.llm.types import (
 )
 from ai_desktop_agent.agent.state import AgentState, Subtask
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -135,9 +136,9 @@ async def test_each_phase_expires_with_readable_history_and_no_late_input(
     assert saved.current_subtask_index == 0
     assert completed == [False] and asyncio.current_task().cancelling() == 0
     assert session.manual_input is None and session._manual_resume is None
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:

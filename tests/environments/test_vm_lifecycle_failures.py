@@ -138,13 +138,14 @@ async def test_http_rejects_invalid_ids_before_stopping_tasks_or_calling_docker(
     from httpx import ASGITransport
 
     from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import backend_runtime, vm_access
     from tests.http import AuthenticatedClient
 
     pool, _, _ = environment
     stopping = AsyncMock()
     lookup = Mock(return_value=pool)
-    monkeypatch.setattr(server, "_stop_sessions_for_vm", stopping)
-    monkeypatch.setattr(server, "get_pool", lookup)
+    monkeypatch.setattr(vm_access, "stop_sessions_for_vm", stopping)
+    monkeypatch.setattr(backend_runtime, "get_pool", lookup)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app, raise_app_exceptions=False), base_url="http://test"
     ) as api:

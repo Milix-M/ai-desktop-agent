@@ -11,7 +11,7 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.state import AgentState
 from ai_desktop_agent.server import app as server
-from ai_desktop_agent.server import task_admission
+from ai_desktop_agent.server import backend_runtime, task_admission, vm_access, vm_locks
 from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -27,13 +27,13 @@ BODY = {"instruction": "報告書を保存する", "vm_id": "desktop"}
 def replay_server(tmp_path, monkeypatch):
     store = TaskStore(tmp_path)
     made, writes = [], []
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_resolve_vm", lambda _: SimpleNamespace(id="desktop"))
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: FakeDisplayBackend())
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="desktop"))
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: FakeDisplayBackend())
 
     def create(display):
         original = display.type_text
@@ -55,7 +55,7 @@ def replay_server(tmp_path, monkeypatch):
         made.append(session)
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     return store, made, writes
 
 
@@ -154,11 +154,11 @@ async def test_replay_after_restart_does_not_need_a_running_vm(replay_server, mo
     ) as api:
         first = (await api.post("/tasks", json=BODY, headers=KEY)).json()
         await finish_all(made)
-        monkeypatch.setattr(server, "_store", TaskStore(store._dir.parent))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(store._dir.parent))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         resolve = Mock(side_effect=AssertionError("must not resolve the environment again"))
-        monkeypatch.setattr(server, "_resolve_vm", resolve)
+        monkeypatch.setattr(vm_access, "resolve_vm", resolve)
         response = await api.post("/tasks", json=BODY, headers=KEY)
     assert response.status_code == 200
     assert response.json()["session_id"] == first["session_id"]
@@ -184,7 +184,7 @@ async def test_concurrent_retries_share_one_session(replay_server):
 @pytest.mark.parametrize("key", ["short", "contains a space-000000000", "x" * 129])
 async def test_invalid_retry_keys_are_rejected_before_connecting(replay_server, monkeypatch, key):
     connect = Mock()
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -327,7 +327,7 @@ async def test_key_rotation_does_not_change_the_request_fingerprint(replay_serve
 
 async def test_manual_handoff_replay_keeps_the_same_consent_request(replay_server, monkeypatch):
     _, made, _ = replay_server
-    original = server._create_session
+    original = backend_runtime.create_session
     handoff = asyncio.Event()
 
     def create(display):
@@ -349,7 +349,7 @@ async def test_manual_handoff_replay_keeps_the_same_consent_request(replay_serve
         session._execute_phase = manual
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:

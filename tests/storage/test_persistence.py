@@ -11,7 +11,7 @@ from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.agent.state import AgentState
 from ai_desktop_agent.server import app as server
-from ai_desktop_agent.server import persistence
+from ai_desktop_agent.server import backend_runtime, persistence, vm_access
 from ai_desktop_agent.server.persistence import StorageError, atomic_json
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
@@ -143,14 +143,14 @@ async def test_task_submission_fails_before_connecting_to_vm_when_storage_is_unw
     tmp_path, monkeypatch
 ):
     store = TaskStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
+    monkeypatch.setattr(backend_runtime, "store", store)
     monkeypatch.setattr(
         store,
         "check_writable",
         lambda: (_ for _ in ()).throw(StorageError("保存先に書き込めません")),
     )
     resolve = AsyncMock()
-    monkeypatch.setattr(server, "_resolve_vm", resolve)
+    monkeypatch.setattr(vm_access, "resolve_vm", resolve)
     async with AsyncClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as client:

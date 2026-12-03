@@ -183,7 +183,8 @@ async def test_a_binary_message_at_the_size_limit_is_forwarded_completely():
 
 @pytest.mark.parametrize("state", ["other-vm", "finished", "running", "resumed", "manual"])
 async def test_endpoint_uses_only_its_own_current_manual_input_authority(monkeypatch, state):
-    from ai_desktop_agent.server import app, vnc_proxy
+    from ai_desktop_agent.server import backend_runtime, vm_access, vnc_proxy
+    from ai_desktop_agent.server.routes import stream_routes
 
     vm = SimpleNamespace(id="desktop", vnc_host="127.0.0.1")
     authority = InputAuthority()
@@ -202,8 +203,8 @@ async def test_endpoint_uses_only_its_own_current_manual_input_authority(monkeyp
         _manual_resume=None if state == "running" else pending,
         _input_authority=authority,
     )
-    monkeypatch.setattr(app, "_sessions", {"unrelated": unrelated, "matching": matching})
-    monkeypatch.setattr(app, "_resolve_vm", lambda *args, **kwargs: vm)
+    monkeypatch.setattr(backend_runtime, "sessions", {"unrelated": unrelated, "matching": matching})
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda *args, **kwargs: vm)
     received = []
     peer_closed = asyncio.Event()
 
@@ -228,7 +229,7 @@ async def test_endpoint_uses_only_its_own_current_manual_input_authority(monkeyp
             partial(proxy_vnc, port=server.sockets[0].getsockname()[1]),
         )
         browser = Browser()
-        endpoint = asyncio.create_task(app.vnc_stream(browser, vm.id))
+        endpoint = asyncio.create_task(stream_routes.vnc_stream(browser, vm.id))
         try:
             assert await asyncio.wait_for(browser.outgoing.get(), 1) == b"RFB 003.008\n"
             await browser.incoming.put(

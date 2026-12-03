@@ -8,6 +8,7 @@ from httpx import ASGITransport
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server_app
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 from tests.http import AUTH_HEADERS
@@ -20,9 +21,9 @@ def _reset_session(tmp_path):
     from ai_desktop_agent.server.store import TaskStore
     from ai_desktop_agent.server.vm_pool import VmInfo
 
-    server_app._active_session = None
-    server_app._sessions = {}
-    server_app._store = TaskStore(root=tmp_path / "data")
+    backend_runtime.active_session = None
+    backend_runtime.sessions = {}
+    backend_runtime.store = TaskStore(root=tmp_path / "data")
 
     class _FakePool:
         def prepare_vm(self, vm_id):
@@ -38,22 +39,22 @@ def _reset_session(tmp_path):
         def default_vm(self):
             return VmInfo(id="vm", name="vm", status="running", vnc_host="vm", managed=False)
 
-    server_app._pool = _FakePool()
-    _orig_connect = server_app._connect_vm_display
-    server_app._connect_vm_display = lambda vm: FakeDisplayBackend()
+    backend_runtime.pool = _FakePool()
+    _orig_connect = vm_access.connect_vm_display
+    vm_access.connect_vm_display = lambda vm: FakeDisplayBackend()
     # セッションファクトリをモックに差し替え（本番コードパスはそのまま）
-    server_app._create_session = lambda display: TaskSession(
+    backend_runtime.create_session = lambda display: TaskSession(
         llm=MockLLMProvider(),
         display=FakeDisplayBackend(),
-        store=server_app._store,
+        store=backend_runtime.store,
     )
     yield
-    server_app._active_session = None
-    server_app._sessions = {}
-    server_app._create_session = server_app._default_create_session  # デフォルトに戻す
-    server_app._store = None
-    server_app._pool = None
-    server_app._connect_vm_display = _orig_connect
+    backend_runtime.active_session = None
+    backend_runtime.sessions = {}
+    backend_runtime.create_session = backend_runtime.default_create_session  # デフォルトに戻す
+    backend_runtime.store = None
+    backend_runtime.pool = None
+    vm_access.connect_vm_display = _orig_connect
 
 
 @pytest.mark.asyncio
@@ -84,7 +85,7 @@ class TestGetCurrentTask:
             assert created.status_code == 200
             task_id = created.json()["session_id"]
             assert task_id
-            assert await server_app._sessions[task_id]._task
+            assert await backend_runtime.sessions[task_id]._task
             resp = await client.get("/tasks/current")
             assert resp.status_code == 200
             data = resp.json()
@@ -106,7 +107,7 @@ class TestWebSocket:
 
     async def test_hung_send_does_not_block(self):
         """死んだ接続への送信は打ち切られ、呼び出し側は固まらない。"""
-        from ai_desktop_agent.server.app import _send_json
+        from ai_desktop_agent.server.task_events import send_json
 
         cancelled = asyncio.Event()
 
@@ -119,12 +120,12 @@ class TestWebSocket:
                     raise
 
         async with asyncio.timeout(1):
-            assert await _send_json(_HungWS(), {"type": "ping"}, timeout=0.01) is False
+            assert await send_json(_HungWS(), {"type": "ping"}, timeout=0.01) is False
         assert cancelled.is_set()
 
     async def test_send_records_payload(self):
         """正常接続にはペイロードが届く。"""
-        from ai_desktop_agent.server.app import _send_json
+        from ai_desktop_agent.server.task_events import send_json
 
         class _OkWS:
             def __init__(self):
@@ -134,7 +135,7 @@ class TestWebSocket:
                 self.sent.append(payload)
 
         ws = _OkWS()
-        assert await _send_json(ws, {"type": "ping"}) is True
+        assert await send_json(ws, {"type": "ping"}) is True
         assert ws.sent == [{"type": "ping"}]
 
 

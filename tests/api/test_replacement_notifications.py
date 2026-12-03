@@ -10,6 +10,7 @@ from websockets.asyncio.client import connect
 
 from ai_desktop_agent.agent.state import AgentState
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.websocket_protocol import AgentWebSocketProtocol
 from tests.http import AUTH_HEADERS, AuthenticatedClient
 from tests.support.snapshot_races import snapshot_server as snapshot_server
@@ -74,7 +75,7 @@ async def test_replacement_waits_for_terminal_cleanup_and_reconnects_to_the_new_
                 assert result.status_code == 200, result.text
                 # Observe the actual API-created session to register a public
                 # callback and release its test model's public response gate.
-                session = server._sessions[result.json()["session_id"]]
+                session = backend_runtime.sessions[result.json()["session_id"]]
                 sessions.append(session)
                 await asyncio.wait_for(session.ready.wait(), 5)
                 return session

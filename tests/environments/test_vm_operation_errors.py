@@ -13,6 +13,7 @@ from requests.exceptions import ConnectionError as DockerConnectionError
 from requests.exceptions import ReadTimeout
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_locks
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.server.vm_control import (
     DockerUnavailableError,
@@ -30,17 +31,17 @@ async def test_task_admission_without_any_environment_returns_conflict_without_s
     client = _FakeDocker()
     store = TaskStore(tmp_path / "data")
     with VmPool(client=client, state_file=tmp_path / "vms.json") as pool:
-        monkeypatch.setattr(server, "_pool", pool)
-        monkeypatch.setattr(server, "_store", store)
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "pool", pool)
+        monkeypatch.setattr(backend_runtime, "store", store)
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=ASGITransport(app=server.app), base_url="http://test"
         ) as api:
             rejected = await api.post("/tasks", json={"instruction": "報告書を確認する"})
     assert rejected.status_code == 409 and rejected.json()["detail"] == "利用可能なVMがありません"
     assert store.list(limit=None) == [] and client.containers.runs == []
-    assert server._sessions == {} and server._active_session is None
+    assert backend_runtime.sessions == {} and backend_runtime.active_session is None
 
 
 @pytest.fixture
@@ -136,10 +137,10 @@ def test_status_and_controller_choose_the_actual_compose_vm(managed, separator):
 @pytest.mark.parametrize("phase", ["lookup", "inspect", "restart"])
 async def test_management_endpoints_return_503_for_docker_failures(managed, monkeypatch, phase):
     client, container, controller, _ = managed
-    monkeypatch.setattr(server, "_get_vm_controller", lambda: controller)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "vm_controller", lambda: controller)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
     if phase == "lookup":
         client.containers.get = Mock(side_effect=ReadTimeout("lookup timed out"))
     elif phase == "inspect":
@@ -157,7 +158,7 @@ async def test_management_endpoints_return_503_for_docker_failures(managed, monk
 async def test_vm_list_does_not_return_cached_state_after_an_inspect_failure(managed, monkeypatch):
     _, container, _, pool = managed
     pool.isolate_environments = Mock()
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
     container.reload = Mock(side_effect=ReadTimeout("inspect timed out"))
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app, raise_app_exceptions=False), base_url="http://test"
@@ -243,13 +244,13 @@ def engine_endpoint(monkeypatch):
     state["base_url"] = f"http://127.0.0.1:{upstream.server_port}"
     monkeypatch.setattr(VmController, "_qmp_status", lambda _: None)
     monkeypatch.setattr(
-        server,
-        "_get_vm_controller",
+        backend_runtime,
+        "vm_controller",
         lambda: VmController(container_name="fixture-vm", client=client),
     )
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
     monkeypatch.setenv("ALLOW_TCG_VM", "true")
     try:
         yield state
@@ -293,7 +294,7 @@ async def test_default_controller_rejects_unavailable_restart_before_a_docker_mu
     monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
     monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
     monkeypatch.setenv("VM_CONTAINER_NAME", "fixture-vm")
-    monkeypatch.setattr(server, "_get_vm_controller", get_vm_controller)
+    monkeypatch.setattr(backend_runtime, "vm_controller", get_vm_controller)
     if unavailable == "missing-vm":
         engine_endpoint["phase"] = "missing"
     else:

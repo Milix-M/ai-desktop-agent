@@ -7,8 +7,7 @@ import pytest
 from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
-from ai_desktop_agent.server import android_provision
-from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import android_provision, backend_runtime, vm_access, vm_locks
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from ai_desktop_agent.server.vm_pool import VmInfo, VmInstance
@@ -72,18 +71,18 @@ def backend(tmp_path, monkeypatch):
 
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ANDROID_PROVISION", "0")  # Run each actual ensure cycle explicitly.
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_vm_creations", None)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_snapshot_readers", {})
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "vm_creations", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "snapshot_readers", {})
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
     for name in ["state", "action", "error", "complete"]:
-        monkeypatch.setattr(server, "_ws_" + name + "_cbs", [])
-    monkeypatch.setattr(server, "_create_session", create)
-    monkeypatch.setattr(server, "_connect_vm_display", lambda vm: FakeDisplayBackend())
+        monkeypatch.setattr(backend_runtime, "ws_" + name + "_cbs", [])
+    monkeypatch.setattr(backend_runtime, "create_session", create)
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda vm: FakeDisplayBackend())
     monkeypatch.setattr(android_provision, "AndroidProvisioner", ObservedSetup)
     monkeypatch.setattr(VNCClient, "shutdown_runtime", Mock())
     return SimpleNamespace(

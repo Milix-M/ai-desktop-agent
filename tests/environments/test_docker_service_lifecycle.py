@@ -9,7 +9,7 @@ import pytest
 
 from ai_desktop_agent.server import __main__ as entrypoint
 from ai_desktop_agent.server import app as server
-from ai_desktop_agent.server import vm_pool, workspace_migration
+from ai_desktop_agent.server import backend_runtime, vm_pool, workspace_migration
 from ai_desktop_agent.server.android_provision import AndroidProvisioner
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
@@ -36,11 +36,11 @@ async def test_backend_lifecycle_closes_the_shared_pool_after_startup_or_failure
 ):
     pool, client = connection
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_vm_creations", None)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "vm_creations", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     monkeypatch.setattr(AndroidProvisioner, "start", AsyncMock())
     monkeypatch.setattr(AndroidProvisioner, "stop", AsyncMock())
     monkeypatch.setattr(VNCClient, "shutdown_runtime", Mock())
@@ -59,7 +59,7 @@ async def test_backend_lifecycle_closes_the_shared_pool_after_startup_or_failure
             assert pool._docker() is client
             client.close.assert_not_called()
     client.close.assert_called_once()
-    assert server._pool is None and server._vm_creations is None
+    assert backend_runtime.pool is None and backend_runtime.vm_creations is None
 
 
 def test_container_bootstrap_closes_discovery_before_starting_the_server(connection, monkeypatch):
@@ -124,11 +124,11 @@ async def test_cancelled_shutdown_finishes_a_running_creation_before_closing_its
     entered, release = threading.Event(), threading.Event()
     stopping = asyncio.Event()
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_vm_creations", None)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "vm_creations", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
     monkeypatch.setattr(AndroidProvisioner, "start", AsyncMock())
     monkeypatch.setattr(AndroidProvisioner, "stop", AsyncMock(side_effect=stopping.set))
     monkeypatch.setattr(VNCClient, "shutdown_runtime", Mock())
@@ -144,7 +144,7 @@ async def test_cancelled_shutdown_finishes_a_running_creation_before_closing_its
     monkeypatch.setattr(pool, "create_vm", blocked)
     lifecycle = server.lifespan(server.app)
     await lifecycle.__aenter__()
-    service = server.get_vm_creations()
+    service = backend_runtime.get_vm_creations()
     shutdown = None
     try:
         record = await service.submit(
@@ -163,7 +163,7 @@ async def test_cancelled_shutdown_finishes_a_running_creation_before_closing_its
             await asyncio.wait_for(asyncio.shield(shutdown), 2)
         client.close.assert_called_once()
         assert service.store.read(record.id).state == "succeeded"
-        assert server._pool is None
+        assert backend_runtime.pool is None
     finally:
         release.set()
         if shutdown is None:

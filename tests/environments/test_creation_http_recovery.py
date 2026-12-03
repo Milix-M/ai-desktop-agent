@@ -4,6 +4,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.kvm import KvmUnavailableError
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.vm.async_io import reserve_vm_creation_slot
@@ -25,7 +26,7 @@ async def test_legacy_keyed_failure_is_replayed_without_allocating_and_next_key_
     managed, monkeypatch, error, status
 ):
     service, pool, client = managed
-    monkeypatch.setattr(server, "_vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
     create, attempts = pool.create_vm, []
 
     def fail_once(*args, **kwargs):
@@ -56,7 +57,7 @@ async def test_legacy_keyed_failure_is_replayed_without_allocating_and_next_key_
 
 async def test_legacy_key_cannot_change_an_already_created_environment(managed, monkeypatch):
     service, _, client = managed
-    monkeypatch.setattr(server, "_vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -81,7 +82,7 @@ async def test_shutdown_refuses_creation_requests_without_publishing_or_allocati
     managed, monkeypatch, route
 ):
     service, _, client = managed
-    monkeypatch.setattr(server, "_vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
     await service.close()
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
@@ -103,7 +104,7 @@ async def test_receipt_query_reports_recovery_backlog_and_retries_after_capacity
     managed, monkeypatch
 ):
     service, _, client = managed
-    monkeypatch.setattr(server, "_vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
     saved = receipt()
     service.store.write(saved)
     path = service.store.directory / (saved.id + ".json")
@@ -140,7 +141,7 @@ async def test_a_disrupted_creation_receipt_cannot_report_success_or_duplicate_t
     import threading
 
     service, pool, client = managed
-    monkeypatch.setattr(server, "_vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
     completed, release = threading.Event(), threading.Event()
     write = service.store.write
 

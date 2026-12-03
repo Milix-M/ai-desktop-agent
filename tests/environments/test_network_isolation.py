@@ -134,6 +134,7 @@ async def test_unverified_environment_returns_503_without_connecting_or_starting
     from httpx import ASGITransport
 
     from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import backend_runtime, vm_access
     from ai_desktop_agent.server.store import TaskStore
     from tests.http import AuthenticatedClient
 
@@ -147,10 +148,10 @@ async def test_unverified_environment_returns_503_without_connecting_or_starting
         monkeypatch.setattr(
             EnvironmentNetworks, "isolate", Mock(side_effect=DockerUnavailableError("offline"))
         )
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_store", TaskStore(root=tmp_path / "tasks"))
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(root=tmp_path / "tasks"))
     connect = Mock()
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -158,7 +159,7 @@ async def test_unverified_environment_returns_503_without_connecting_or_starting
         response = await api.post("/tasks", json={"instruction": "作業を開始", "vm_id": vm_id})
         assert response.status_code == 503
     connect.assert_not_called()
-    assert server.get_store().list() == []
+    assert backend_runtime.get_store().list() == []
 
 
 def test_failed_container_creation_releases_the_new_bridge(tmp_path, monkeypatch):

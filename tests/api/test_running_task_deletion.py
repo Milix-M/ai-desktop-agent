@@ -5,6 +5,7 @@ from httpx import ASGITransport
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -21,9 +22,9 @@ async def test_deleted_running_task_stays_deleted(tmp_path, monkeypatch, latest)
     store = TaskStore(tmp_path)
     session = TaskSession(llm=WaitingLLM(), display=FakeDisplayBackend(), store=store)
     other = TaskSession(llm=MockLLMProvider(), display=FakeDisplayBackend())
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {session.id: session})
-    monkeypatch.setattr(server, "_active_session", session if latest else other)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session if latest else other)
     await session.start_async("test")
     await asyncio.sleep(0)
     assert store.load(session.id) is not None
@@ -35,6 +36,6 @@ async def test_deleted_running_task_stays_deleted(tmp_path, monkeypatch, latest)
         await asyncio.sleep(0)
         assert session._task.done()
         assert store.load(session.id) is None
-        assert session.id not in server._sessions
+        assert session.id not in backend_runtime.sessions
         assert (await client.get(f"/tasks/{session.id}")).status_code == 404
-        assert server._active_session is (None if latest else other)
+        assert backend_runtime.active_session is (None if latest else other)

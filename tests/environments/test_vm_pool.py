@@ -173,6 +173,7 @@ class TestVmEndpoints:
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from ai_desktop_agent.server.vm_pool import VmPool as Pool
         from tests.http import AuthenticatedClient as AsyncClient
 
@@ -181,7 +182,7 @@ class TestVmEndpoints:
         monkeypatch.setenv("USE_KVM", "true")
         monkeypatch.delenv("BACKEND_NETWORK", raising=False)
         client = _FakeDocker()
-        server_app._pool = Pool(
+        backend_runtime.pool = Pool(
             client=client,
             state_file=tmp_path / "vms.json",
             overlays_dir=str(tmp_path / "vm" / "overlays"),
@@ -201,13 +202,14 @@ class TestVmEndpoints:
                 assert (await c.delete("/vms/vm")).status_code == 404
                 assert (await c.delete("/vms/android")).status_code == 404
         finally:
-            server_app._pool = None
+            backend_runtime.pool = None
 
     @pytest.mark.asyncio
     async def test_vms_503_without_docker(self, tmp_path, monkeypatch):
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from tests.http import AuthenticatedClient as AsyncClient
 
         class _Dead:
@@ -218,19 +220,20 @@ class TestVmEndpoints:
 
             isolate_environments = list_vms
 
-        server_app._pool = _Dead()
+        backend_runtime.pool = _Dead()
         try:
             transport = ASGITransport(app=server_app.app)
             async with AsyncClient(transport=transport, base_url="http://test") as c:
                 assert (await c.get("/vms")).status_code == 503
         finally:
-            server_app._pool = None
+            backend_runtime.pool = None
 
     @pytest.mark.asyncio
     async def test_delete_fixed_vm_endpoint(self, tmp_path, monkeypatch):
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from ai_desktop_agent.server.vm_pool import VmPool as Pool
         from tests.http import AuthenticatedClient as AsyncClient
 
@@ -253,13 +256,13 @@ class TestVmEndpoints:
                 labels={"com.docker.compose.service": "android"},
             )
         )
-        server_app._pool = Pool(
+        backend_runtime.pool = Pool(
             client=client,
             state_file=tmp_path / "vms.json",
             overlays_dir=str(tmp_path / "vm" / "overlays"),
         )
-        server_app._sessions = {}
-        server_app._active_session = None
+        backend_runtime.sessions = {}
+        backend_runtime.active_session = None
         try:
             transport = ASGITransport(app=server_app.app)
             async with AsyncClient(transport=transport, base_url="http://test") as c:
@@ -270,9 +273,9 @@ class TestVmEndpoints:
                 assert (await c.delete("/vms/desktop")).status_code == 404
                 assert (await c.delete("/vms/android")).status_code == 404
         finally:
-            server_app._pool = None
-            server_app._sessions = {}
-            server_app._active_session = None
+            backend_runtime.pool = None
+            backend_runtime.sessions = {}
+            backend_runtime.active_session = None
 
 
 class TestRestartVm:
@@ -417,6 +420,7 @@ class TestKvmGate:
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from ai_desktop_agent.server.vm_pool import VmPool as Pool
         from tests.http import AuthenticatedClient as AsyncClient
 
@@ -426,7 +430,7 @@ class TestKvmGate:
         monkeypatch.delenv("ALLOW_TCG_VM", raising=False)
         monkeypatch.delenv("BACKEND_NETWORK", raising=False)
         client = _FakeDocker()
-        server_app._pool = Pool(
+        backend_runtime.pool = Pool(
             client=client,
             state_file=tmp_path / "vms.json",
             overlays_dir=str(tmp_path / "vm" / "overlays"),
@@ -437,7 +441,7 @@ class TestKvmGate:
                 resp = await c.post("/vms", json={"name": "e2e"})
                 assert resp.status_code == 409
         finally:
-            server_app._pool = None
+            backend_runtime.pool = None
 
 
 class TestContainerProvisioning:
@@ -503,6 +507,7 @@ class TestContainerProvisioning:
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from ai_desktop_agent.server.vm_pool import VmPool as Pool
         from tests.http import AuthenticatedClient as AsyncClient
 
@@ -512,7 +517,7 @@ class TestContainerProvisioning:
         monkeypatch.delenv("ALLOW_TCG_VM", raising=False)
         monkeypatch.delenv("BACKEND_NETWORK", raising=False)
         client = _FakeDocker()
-        server_app._pool = Pool(
+        backend_runtime.pool = Pool(
             client=client,
             state_file=tmp_path / "vms.json",
             overlays_dir=str(tmp_path / "vm" / "overlays"),
@@ -527,7 +532,7 @@ class TestContainerProvisioning:
                 # qemu は KVMなしで409
                 assert (await c.post("/vms", json={"kind": "qemu"})).status_code == 409
         finally:
-            server_app._pool = None
+            backend_runtime.pool = None
 
 
 class TestAndroidProvisioning:
@@ -676,6 +681,7 @@ class TestAndroidProvisioning:
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from ai_desktop_agent.server.vm_pool import VmPool as Pool
         from tests.http import AuthenticatedClient as AsyncClient
 
@@ -687,7 +693,7 @@ class TestAndroidProvisioning:
         monkeypatch.setenv("USE_KVM", "true")
         monkeypatch.delenv("BACKEND_NETWORK", raising=False)
         client = _FakeDocker()
-        server_app._pool = Pool(
+        backend_runtime.pool = Pool(
             client=client,
             state_file=tmp_path / "vms.json",
             overlays_dir=str(tmp_path / "vm" / "overlays"),
@@ -699,7 +705,7 @@ class TestAndroidProvisioning:
                 assert created["id"].startswith("and-")
                 assert created["kind"] == "android"
         finally:
-            server_app._pool = None
+            backend_runtime.pool = None
 
 
 class TestStopStartVm:
@@ -817,6 +823,7 @@ class TestStopStartVm:
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from ai_desktop_agent.server.vm_pool import VmPool as Pool
         from tests.http import AuthenticatedClient as AsyncClient
 
@@ -831,13 +838,13 @@ class TestStopStartVm:
                 labels={"com.docker.compose.service": "vm"},
             )
         )
-        server_app._pool = Pool(
+        backend_runtime.pool = Pool(
             client=client,
             state_file=tmp_path / "vms.json",
             overlays_dir=str(tmp_path / "vm" / "overlays"),
         )
-        server_app._sessions = {}
-        server_app._active_session = None
+        backend_runtime.sessions = {}
+        backend_runtime.active_session = None
         try:
             transport = ASGITransport(app=server_app.app)
             async with AsyncClient(transport=transport, base_url="http://test") as c:
@@ -851,15 +858,16 @@ class TestStopStartVm:
                 assert (await c.post("/vms/vm-nope/stop")).status_code == 404
                 assert (await c.post("/vms/vm-nope/start")).status_code == 404
         finally:
-            server_app._pool = None
-            server_app._sessions = {}
-            server_app._active_session = None
+            backend_runtime.pool = None
+            backend_runtime.sessions = {}
+            backend_runtime.active_session = None
 
     @pytest.mark.asyncio
     async def test_start_409_without_kvm(self, tmp_path, monkeypatch):
         from httpx import ASGITransport
 
         from ai_desktop_agent.server import app as server_app
+        from ai_desktop_agent.server import backend_runtime
         from ai_desktop_agent.server.vm_pool import VmPool as Pool
         from tests.http import AuthenticatedClient as AsyncClient
 
@@ -876,7 +884,7 @@ class TestStopStartVm:
                 labels={"com.docker.compose.service": "vm"},
             )
         )
-        server_app._pool = Pool(
+        backend_runtime.pool = Pool(
             client=client,
             state_file=tmp_path / "vms.json",
             overlays_dir=str(tmp_path / "vm" / "overlays"),
@@ -888,4 +896,4 @@ class TestStopStartVm:
                 # 停止はKVMなしでもできる
                 assert (await c.post("/vms/vm/stop")).status_code == 200
         finally:
-            server_app._pool = None
+            backend_runtime.pool = None

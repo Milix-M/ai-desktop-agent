@@ -10,6 +10,7 @@ from httpx import ASGITransport
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -32,12 +33,12 @@ async def test_delete_drains_the_cancellation_audit_before_removing_a_run_cancel
             return result
 
     store = DelayedCancellationStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_resolve_vm", lambda vm: SimpleNamespace(id=vm))
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: FakeDisplayBackend(96, 64))
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda vm: SimpleNamespace(id=vm))
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: FakeDisplayBackend(96, 64))
     made = []
     model = MockLLMProvider()
     model.understand_instruction = AsyncMock(wraps=model.understand_instruction)
@@ -48,7 +49,7 @@ async def test_delete_drains_the_cancellation_audit_before_removing_a_run_cancel
         made.append(session)
         return session
 
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     loop = asyncio.get_running_loop()
     previous_factory = loop.get_task_factory()
 
@@ -82,7 +83,7 @@ async def test_delete_drains_the_cancellation_audit_before_removing_a_run_cancel
             assert (await api.get("/health")).status_code == 200
             await asyncio.sleep(0)
             assert not deleting.done()
-            assert session.id in server._sessions and store.load(session.id) is None
+            assert session.id in backend_runtime.sessions and store.load(session.id) is None
             release.set()
             accepted, deleted = await asyncio.wait_for(asyncio.gather(*requests), 3)
             assert accepted.status_code == deleted.status_code == 200
@@ -91,7 +92,10 @@ async def test_delete_drains_the_cancellation_audit_before_removing_a_run_cancel
             assert saved_records[-1]["state"] == "failed"
             assert saved_records[-1]["success"] is False
             assert store.load(session.id) is None and store.list(limit=None) == []
-            assert session.id not in server._sessions and server._active_session is None
+            assert (
+                session.id not in backend_runtime.sessions
+                and backend_runtime.active_session is None
+            )
             assert not session.is_running and not session.display.is_connected
             model.understand_instruction.assert_not_awaited()
             model.aclose.assert_awaited_once()

@@ -2,7 +2,7 @@ import threading
 
 import pytest
 
-from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_locks
 from ai_desktop_agent.server.vm_control import VmController
 from ai_desktop_agent.server.vm_pool import VmPool
 from tests.support.docker_fakes import _FakeContainer, _FakeDocker
@@ -37,10 +37,10 @@ def slow_creation(tmp_path, monkeypatch):
         return str(tmp_path / vm_id / "disk.qcow2")
 
     monkeypatch.setattr(pool, "_create_overlay", copy)
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
-    monkeypatch.setattr(server, "_get_vm_controller", lambda: controller)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "vm_controller", lambda: controller)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
     yield pool, client, entered, release, identifiers
     release.set()

@@ -6,6 +6,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.vm_pool import VmPool
 from tests.http import AuthenticatedClient
@@ -144,7 +145,7 @@ async def test_environment_list_reports_storage_failure_instead_of_an_invalid_re
     client.containers.items.append(
         _FakeContainer("owned", labels={"ai-desktop-agent.vm-id": "desk-owned"})
     )
-    monkeypatch.setattr(server, "_pool", VmPool(client=client, state_file=path))
+    monkeypatch.setattr(backend_runtime, "pool", VmPool(client=client, state_file=path))
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as http:

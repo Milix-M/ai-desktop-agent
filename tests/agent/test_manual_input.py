@@ -19,6 +19,7 @@ from ai_desktop_agent.agent.llm.types import (
 )
 from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
 from ai_desktop_agent.server import app as server_app
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -62,8 +63,8 @@ async def test_manual_input_blocks_screen_and_model_calls_until_explicit_consent
 ):
     session = manual_session(tmp_path)
     session.display.capture_screen = MockCapture(session.display.capture_screen)
-    monkeypatch.setattr(server_app, "_sessions", {session.id: session})
-    monkeypatch.setattr(server_app, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     await session.start_async("ログインする。秘密の値は利用者が入力する")
     try:
         pending = await wait_for_manual(session)
@@ -117,13 +118,13 @@ async def test_manual_input_blocks_screen_and_model_calls_until_explicit_consent
 
 async def test_new_task_cannot_replace_a_session_waiting_for_private_input(tmp_path, monkeypatch):
     session = manual_session(tmp_path)
-    monkeypatch.setattr(server_app, "_sessions", {session.id: session})
-    monkeypatch.setattr(server_app, "_active_session", session)
-    monkeypatch.setattr(server_app, "_store", session._store)
-    monkeypatch.setattr(server_app, "_resolve_vm", lambda _: SimpleNamespace(id="desktop"))
-    monkeypatch.setattr(server_app, "_default_vm_id", lambda: "desktop")
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
+    monkeypatch.setattr(backend_runtime, "store", session._store)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="desktop"))
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "desktop")
     connect = Mock()
-    monkeypatch.setattr(server_app, "_connect_vm_display", connect)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
     await session.start_async("ログインする")
     try:
         pending = await wait_for_manual(session)
@@ -148,16 +149,16 @@ async def test_manual_handoff_during_new_display_connection_still_blocks_replace
     display = FakeDisplayBackend()
     disconnect = Mock(wraps=display.disconnect)
     display.disconnect = disconnect
-    monkeypatch.setattr(server_app, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server_app, "_sessions", {"previous": previous})
-    monkeypatch.setattr(server_app, "_resolve_vm", lambda _: SimpleNamespace(id="desktop"))
-    monkeypatch.setattr(server_app, "_default_vm_id", lambda: "desktop")
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {"previous": previous})
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="desktop"))
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "desktop")
 
     def connect(_):
         previous.manual_input = {"id": "pending", "reason": "パスワードを入力してください"}
         return display
 
-    monkeypatch.setattr(server_app, "_connect_vm_display", connect)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server_app.app), base_url="http://test"
     ) as client:
@@ -338,8 +339,8 @@ async def test_approval_for_another_vm_cannot_release_private_input(tmp_path, mo
     first = manual_session(tmp_path)
     second = manual_session(tmp_path)
     second.vm_id = "other-desktop"
-    monkeypatch.setattr(server_app, "_sessions", {first.id: first, second.id: second})
-    monkeypatch.setattr(server_app, "_active_session", second)
+    monkeypatch.setattr(backend_runtime, "sessions", {first.id: first, second.id: second})
+    monkeypatch.setattr(backend_runtime, "active_session", second)
     await first.start_async("ログインする")
     await second.start_async("ログインする")
     try:

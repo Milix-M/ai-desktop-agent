@@ -5,6 +5,7 @@ from httpx import ASGITransport
 from requests.exceptions import ReadTimeout
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_locks
 from ai_desktop_agent.server.kvm import KvmUnavailableError
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.vm_pool import (
@@ -26,8 +27,8 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setenv("ALLOW_TCG_VM", "false")
     client = _FakeDocker()
     pool = VmPool(client=client, state_file=tmp_path / "state.json")
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
 
     def add(kind="container", *, name="primary", role=None, vm_id="desk-selected"):
         labels = {LABEL_VM_ID: vm_id}

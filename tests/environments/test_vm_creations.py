@@ -405,22 +405,29 @@ async def test_disposable_schedule_reclaims_an_unused_environment(
 
     from fastapi import HTTPException
 
-    from ai_desktop_agent.server import app as server
-    from ai_desktop_agent.server import schedules
+    from ai_desktop_agent.server import (
+        backend_runtime,
+        schedule_execution,
+        schedules,
+        submissions,
+        task_submission,
+    )
 
     service, pool, client = managed
     now = 100
     monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: now))
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_vm_creations", service)
-    monkeypatch.setattr(server, "_sessions", {})
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "vm_creations", service)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
     submit = AsyncMock(side_effect=HTTPException(502, "VNC接続失敗"))
-    monkeypatch.setattr(server, "create_task", submit)
+    monkeypatch.setattr(task_submission, "submit_task", submit)
     scheduler = schedules.Scheduler(
-        server._submit_scheduled_task, tmp_path, retire=server._retire_scheduled_environment
+        schedule_execution._submit_scheduled_task,
+        tmp_path,
+        retire=schedule_execution._retire_scheduled_environment,
     )
     scheduler.initialize()
-    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    monkeypatch.setattr(backend_runtime, "scheduler", scheduler, raising=False)
     item = await scheduler.add(
         schedules.CreateSchedule(vm_kind="container", instruction="確認", run_at=200)
     )
@@ -429,7 +436,7 @@ async def test_disposable_schedule_reclaims_an_unused_environment(
     run = await scheduler.reserve_environment(item)
     if delete_while_booting:
         await scheduler.remove(item.id)
-    receipt = await service.wait("creation-" + server.key_digest(run.creation_key))
+    receipt = await service.wait("creation-" + submissions.key_digest(run.creation_key))
     assert receipt.state == "succeeded"
     await scheduler.dispatch_due()
     if delete_while_booting:

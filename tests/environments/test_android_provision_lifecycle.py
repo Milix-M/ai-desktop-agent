@@ -151,7 +151,8 @@ async def test_environment_controls_hold_off_initialization(monkeypatch, operati
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
-    from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import backend_runtime, vm_locks
+    from ai_desktop_agent.server.routes import vm_routes
     from ai_desktop_agent.server.vm_pool import VmInfo
 
     held = set()
@@ -170,12 +171,12 @@ async def test_environment_controls_hold_off_initialization(monkeypatch, operati
         return True if operation == "delete_vm" else VmInfo(vm_id, "Android", "running")
 
     pool = SimpleNamespace(**{operation.replace("delete", "remove"): control})
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
-    monkeypatch.setattr(server, "_android_provisioner", SimpleNamespace(suspend=suspend))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_vm_operations", server.AsyncKeyedLocks())
-    method = getattr(server, operation)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", SimpleNamespace(suspend=suspend))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    method = getattr(vm_routes, operation)
     if keyword:
         await method(vm_id="and-target")
     else:

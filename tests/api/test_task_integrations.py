@@ -14,6 +14,7 @@ from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.agent.output import TaskOutput
 from ai_desktop_agent.privacy import REDACTED
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from ai_desktop_agent.server.webhook import TaskWebhook
@@ -25,7 +26,7 @@ SECRET = "webhook-test-secret-0123456789abcdef"
 
 async def test_result_export_preserves_values_and_excludes_task_history(tmp_path, monkeypatch):
     store = TaskStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
+    monkeypatch.setattr(backend_runtime, "store", store)
     monkeypatch.setenv("OPENAI_API_KEY", SECRET)
     data = {"注文番号": [9007199254740993], "残り": 0, "注記": SECRET}
     store.save(
@@ -111,12 +112,12 @@ async def test_task_result_survives_reload_and_is_signed_for_webhook(tmp_path, m
         store=store,
         decision=None,
     )
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_resolve_vm", lambda vm_id: SimpleNamespace(id=vm_id))
-    monkeypatch.setattr(server, "_connect_vm_display", lambda _: session.display)
-    monkeypatch.setattr(server, "_create_session", lambda _: session)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda vm_id: SimpleNamespace(id=vm_id))
+    monkeypatch.setattr(vm_access, "connect_vm_display", lambda _: session.display)
+    monkeypatch.setattr(backend_runtime, "create_session", lambda _: session)
 
     deliveries = []
     delivered = asyncio.Event()
@@ -135,7 +136,7 @@ async def test_task_result_survives_reload_and_is_signed_for_webhook(tmp_path, m
         ) as api,
     ):
         webhook = TaskWebhook("https://receiver.example.com/desktop", SECRET, outgoing)
-        monkeypatch.setattr(server, "_task_webhook", webhook)
+        monkeypatch.setattr(backend_runtime, "task_webhook", webhook)
         delivery = asyncio.create_task(webhook.run())
         try:
             response = await api.post(
@@ -165,12 +166,12 @@ async def test_task_result_survives_reload_and_is_signed_for_webhook(tmp_path, m
 
 
 async def test_mcp_submission_cannot_stop_an_existing_task(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
     active = SimpleNamespace(vm_id="desktop", is_running=True, stop=Mock())
-    monkeypatch.setattr(server, "_sessions", {"active": active})
-    monkeypatch.setattr(server, "_resolve_vm", lambda vm_id: SimpleNamespace(id=vm_id))
+    monkeypatch.setattr(backend_runtime, "sessions", {"active": active})
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda vm_id: SimpleNamespace(id=vm_id))
     connect = Mock()
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
 
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"

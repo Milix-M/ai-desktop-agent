@@ -9,6 +9,7 @@ import docker
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.server.vm_pool import VmPool
 from tests.http import AuthenticatedClient
@@ -64,11 +65,11 @@ async def test_invalid_network_json_preserves_saved_environment_and_allows_delet
         base_url=f"http://127.0.0.1:{upstream.server_port}", version="1.48", timeout=1
     )
     pool = VmPool(client=client, state_file=state_file)
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
     try:
         async with AuthenticatedClient(
             transport=ASGITransport(app=server.app), base_url="http://test"

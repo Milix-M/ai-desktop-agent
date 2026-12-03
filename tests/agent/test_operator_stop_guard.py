@@ -21,6 +21,7 @@ from ai_desktop_agent.agent.llm.types import (
 )
 from ai_desktop_agent.agent.state import Subtask
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server import session as session_module
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -210,9 +211,9 @@ async def test_operator_stop_prevents_late_responses_errors_or_actions(
             model.verify_result.assert_not_awaited()
         if phase == "optional-recovery":
             model.recover_from_error.assert_not_awaited()
-        monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"
         ) as client:

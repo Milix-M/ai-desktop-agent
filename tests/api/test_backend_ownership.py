@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.android_provision import AndroidProvisioner
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
@@ -18,13 +19,13 @@ from ai_desktop_agent.vm.vnc_client import VNCClient
 def backend(tmp_path, monkeypatch):
     store, pool = TaskStore(tmp_path), Mock()
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_vm_creations", None)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_server_id", server._server_id)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "vm_creations", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "server_id", backend_runtime.server_id)
     monkeypatch.setattr(AndroidProvisioner, "start", AsyncMock())
     monkeypatch.setattr(AndroidProvisioner, "stop", AsyncMock())
     monkeypatch.setattr(VNCClient, "shutdown_runtime", Mock())
@@ -35,14 +36,14 @@ async def test_duplicate_backend_does_not_interrupt_history_or_touch_environment
     store, pool, creations = backend
     store.save(TaskRecord(id="still-running", instruction="save the report", state="executing"))
     original = (store._dir / "still-running.json").read_bytes()
-    identity = server._server_id
+    identity = backend_runtime.server_id
     owner = creations.acquire_owner()
     try:
         with pytest.raises(DockerUnavailableError):
             async with server.lifespan(server.app):
                 pytest.fail("a second backend started")
         assert (store._dir / "still-running.json").read_bytes() == original
-        assert server._server_id == identity
+        assert backend_runtime.server_id == identity
         pool.retire_legacy_relays.assert_not_called()
         pool.isolate_environments.assert_not_called()
         AndroidProvisioner.start.assert_not_awaited()
@@ -57,7 +58,7 @@ async def test_duplicate_backend_does_not_interrupt_history_or_touch_environment
 )
 async def test_startup_failure_releases_ownership(backend, monkeypatch, phase):
     store, pool, creations = backend
-    service = server.get_vm_creations()
+    service = backend_runtime.get_vm_creations()
     failure = RuntimeError("controlled startup failure")
     targets = {
         "auth": (server, "get_access"),
@@ -74,7 +75,7 @@ async def test_startup_failure_releases_ownership(backend, monkeypatch, phase):
     with pytest.raises(RuntimeError, match="controlled startup failure"):
         async with server.lifespan(server.app):
             pytest.fail("failed startup became ready")
-    assert server._vm_creations is None
+    assert backend_runtime.vm_creations is None
     assert service._owner is None
     creations.acquire_owner().close()
 
@@ -84,7 +85,7 @@ async def test_cancelled_startup_drains_its_write_before_releasing_ownership(
     backend, monkeypatch, phase
 ):
     store, _, creations = backend
-    service = server.get_vm_creations()
+    service = backend_runtime.get_vm_creations()
     entered, release = threading.Event(), threading.Event()
     target, name = (
         (service.store, "acquire_owner")
@@ -118,7 +119,7 @@ async def test_cancelled_startup_drains_its_write_before_releasing_ownership(
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await startup
-    assert server._vm_creations is None
+    assert backend_runtime.vm_creations is None
     assert service._owner is None
     creations.acquire_owner().close()
 
@@ -136,7 +137,7 @@ async def test_shutdown_keeps_ownership_until_the_vnc_runtime_has_finished(
 
     monkeypatch.setattr(VNCClient, "shutdown_runtime", close_runtime)
     lifecycle = server.lifespan(server.app)
-    service = server.get_vm_creations()
+    service = backend_runtime.get_vm_creations()
     if recovery_failure:
         monkeypatch.setattr(
             service.store,
@@ -160,12 +161,12 @@ async def test_shutdown_keeps_ownership_until_the_vnc_runtime_has_finished(
         with pytest.raises(asyncio.CancelledError):
             await shutdown
     assert service._owner is None
-    assert server._vm_creations is None
+    assert backend_runtime.vm_creations is None
     creations.acquire_owner().close()
 
 
 async def test_concurrent_ownership_requests_and_start_use_one_descriptor(backend, monkeypatch):
-    service = server.get_vm_creations()
+    service = backend_runtime.get_vm_creations()
     acquire = Mock(wraps=service.store.acquire_owner)
     monkeypatch.setattr(service.store, "acquire_owner", acquire)
     try:
@@ -178,7 +179,7 @@ async def test_concurrent_ownership_requests_and_start_use_one_descriptor(backen
 
 async def test_owner_contention_can_be_retried_after_the_other_backend_stops(backend):
     _, _, creations = backend
-    service = server.get_vm_creations()
+    service = backend_runtime.get_vm_creations()
     owner = creations.acquire_owner()
     try:
         with pytest.raises(DockerUnavailableError):

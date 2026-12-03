@@ -79,7 +79,7 @@ def test_unregistered_runsc_fails_before_allocating_a_desktop(tmp_path, monkeypa
 async def test_invalid_limits_fail_before_allocating_or_recovering(
     tmp_path, monkeypatch, name, value
 ):
-    from ai_desktop_agent.server import app
+    from ai_desktop_agent.server import app, backend_runtime
 
     monkeypatch.setenv(name, value)
     client = _FakeDocker()
@@ -91,7 +91,7 @@ async def test_invalid_limits_fail_before_allocating_or_recovering(
     assert len(client.networks.items) == 1  # Only the existing management network.
 
     creations = Mock()
-    monkeypatch.setattr(app, "get_vm_creations", creations)
+    monkeypatch.setattr(backend_runtime, "get_vm_creations", creations)
     with pytest.raises(ValueError, match=name):
         async with app.lifespan(app.app):
             pytest.fail("invalid resource limits were accepted")

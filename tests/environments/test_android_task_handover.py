@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from tests.http import AuthenticatedClient
 from tests.support.android_task_handover import backend as backend
 
@@ -80,4 +81,4 @@ async def test_setup_skips_only_live_tasks_and_resumes_after_their_real_lifecycl
             await asyncio.to_thread(setup.ensure)
             assert backend.attempts == []
     backend.pool.close.assert_called_once()
-    assert server._android_provisioner is None and not server._sessions
+    assert backend_runtime.android_provisioner is None and not backend_runtime.sessions

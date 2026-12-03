@@ -43,11 +43,12 @@ def test_invalid_or_incomplete_settings_fail_before_any_task(setting, value, mon
 
 async def test_bad_limits_stop_startup_before_docker_or_storage_mutation(monkeypatch):
     from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import backend_runtime
 
     monkeypatch.setenv("TASK_MAX_SECONDS", "nan")
     pool, store = Mock(), Mock()
-    monkeypatch.setattr(server, "get_pool", pool)
-    monkeypatch.setattr(server, "get_store", store)
+    monkeypatch.setattr(backend_runtime, "get_pool", pool)
+    monkeypatch.setattr(backend_runtime, "get_store", store)
     with pytest.raises(ValueError):
         async with server.lifespan(server.app):
             pytest.fail("invalid settings started the application")
@@ -96,9 +97,10 @@ async def test_model_limits_stop_before_gui_and_survive_history_reload(
     assert not display.is_connected and llm._client.is_closed()
     complete.assert_called_once_with(False)
     from ai_desktop_agent.server import app as server
+    from ai_desktop_agent.server import backend_runtime
     from tests.http import AuthenticatedClient
 
-    monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:

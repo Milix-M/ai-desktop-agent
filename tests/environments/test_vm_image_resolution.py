@@ -9,6 +9,7 @@ from docker.errors import APIError
 from requests.exceptions import ReadTimeout
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.networks import LABEL_VM_ID
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.vm_pool import COMPOSE_SERVICE_LABEL
@@ -67,7 +68,7 @@ async def test_source_lookup_failure_returns_503_and_reclaims_the_partial_alloca
 
     client.networks.create = network
     client.containers.list = fail_source
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -155,7 +156,7 @@ async def test_a_failed_launch_returns_503_and_removes_an_accepted_container(
         return result
 
     client.containers.run = uncertain_launch
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app, raise_app_exceptions=False),
         base_url="http://test",
@@ -187,7 +188,7 @@ async def test_failed_rollback_preserves_ownership_so_the_partial_environment_ca
         raise ReadTimeout("launch response lost")
 
     client.containers.run = uncertain_launch
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app, raise_app_exceptions=False),
         base_url="http://test",
@@ -212,7 +213,7 @@ async def test_disk_directory_failure_returns_503_and_preserves_data_for_repair(
     pool, client, primary = environment("qemu")
     blocker = tmp_path / "overlays"
     blocker.write_text("pre-existing data")
-    monkeypatch.setattr(server, "get_pool", lambda: pool)
+    monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app, raise_app_exceptions=False),
         base_url="http://test",

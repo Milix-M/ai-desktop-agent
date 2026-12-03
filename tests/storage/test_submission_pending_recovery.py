@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from httpx import ASGITransport
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
+from ai_desktop_agent.server import api_models, backend_runtime, vm_access
 from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -19,11 +20,11 @@ async def test_an_independent_store_claim_returns_retry_after_then_allows_exactl
 ):
     store = TaskStore(tmp_path)
     independent = TaskStore(tmp_path)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_resolve_vm", lambda vm: SimpleNamespace(id=vm))
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda vm: SimpleNamespace(id=vm))
     connections, sessions = [], []
     completed = asyncio.Event()
 
@@ -37,11 +38,11 @@ async def test_an_independent_store_claim_returns_retry_after_then_allows_exactl
         sessions.append(session)
         return session
 
-    monkeypatch.setattr(server, "_connect_vm_display", connect)
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     key = "independent-store-pending-0123456789"
     payload = {"instruction": "文書を確認する", "vm_id": "desktop"}
-    request = server.CreateTaskRequest(**payload)
+    request = api_models.CreateTaskRequest(**payload)
     claim = independent.claim_submission(key_digest(key), fingerprint(request.model_dump()))
     try:
         async with AuthenticatedClient(
@@ -52,7 +53,7 @@ async def test_an_independent_store_claim_returns_retry_after_then_allows_exactl
             assert pending.status_code == 409 and pending.headers["retry-after"] == "1"
             assert "受付中" in pending.json()["detail"]
             assert connections == sessions == [] and store.list(limit=None) == []
-            assert server._sessions == {} and server._active_session is None
+            assert backend_runtime.sessions == {} and backend_runtime.active_session is None
 
             claim.close()
             accepted = await api.post("/tasks", json=payload, headers=headers)

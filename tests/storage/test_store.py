@@ -9,6 +9,7 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.state import Goal, Subtask
 from ai_desktop_agent.server import app as server_app
+from ai_desktop_agent.server import backend_runtime, vm_access
 from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import ACTIVE_STATES, TaskRecord, TaskStore
@@ -170,10 +171,10 @@ class TestSessionPersistence:
 def _hist_app(tmp_path):
     from ai_desktop_agent.server.vm_pool import VmInfo
 
-    server_app._active_session = None
-    server_app._sessions = {}
-    server_app._store = TaskStore(root=tmp_path / "data")
-    orig = server_app._create_session
+    backend_runtime.active_session = None
+    backend_runtime.sessions = {}
+    backend_runtime.store = TaskStore(root=tmp_path / "data")
+    orig = backend_runtime.create_session
 
     class _FakePool:
         def prepare_vm(self, vm_id):
@@ -189,19 +190,19 @@ def _hist_app(tmp_path):
         def default_vm(self):
             return VmInfo(id="vm", name="vm", status="running", vnc_host="vm", managed=False)
 
-    server_app._pool = _FakePool()
-    orig_connect = server_app._connect_vm_display
-    server_app._connect_vm_display = lambda vm: FakeDisplayBackend()
-    server_app._create_session = lambda display: TaskSession(
-        llm=MockLLMProvider(), display=FakeDisplayBackend(), store=server_app._store
+    backend_runtime.pool = _FakePool()
+    orig_connect = vm_access.connect_vm_display
+    vm_access.connect_vm_display = lambda vm: FakeDisplayBackend()
+    backend_runtime.create_session = lambda display: TaskSession(
+        llm=MockLLMProvider(), display=FakeDisplayBackend(), store=backend_runtime.store
     )
     yield
-    server_app._active_session = None
-    server_app._sessions = {}
-    server_app._create_session = orig
-    server_app._store = None
-    server_app._pool = None
-    server_app._connect_vm_display = orig_connect
+    backend_runtime.active_session = None
+    backend_runtime.sessions = {}
+    backend_runtime.create_session = orig
+    backend_runtime.store = None
+    backend_runtime.pool = None
+    vm_access.connect_vm_display = orig_connect
 
 
 @pytest.mark.asyncio
@@ -218,7 +219,7 @@ class TestHistoryEndpoints:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             await client.post("/tasks", json={"instruction": "履歴テスト"})
             # バックグラウンドタスクの完了を待ってから履歴を確認
-            session = server_app._active_session
+            session = backend_runtime.active_session
             assert session is not None
             await session._task
             resp = await client.get("/tasks")
@@ -235,10 +236,10 @@ class TestHistoryEndpoints:
         transport = ASGITransport(app=server_app.app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             await client.post("/tasks", json={"instruction": "フォールバック"})
-            session = server_app._active_session
+            session = backend_runtime.active_session
             assert session is not None
             await session._task
-            server_app._active_session = None  # 再起動を模擬
+            backend_runtime.active_session = None  # 再起動を模擬
             resp = await client.get("/tasks/current")
             assert resp.status_code == 200
             data = resp.json()
@@ -279,11 +280,11 @@ class TestDeleteTask:
         transport = ASGITransport(app=server_app.app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             await client.post("/tasks", json={"instruction": "消す"})
-            session = server_app._active_session
+            session = backend_runtime.active_session
             assert session is not None
             await session._task
             task_id = session.id
-            server_app._active_session = None
+            backend_runtime.active_session = None
             resp = await client.delete(f"/tasks/{task_id}")
             assert resp.status_code == 200
             assert (await client.get("/tasks")).json() == []
@@ -319,7 +320,7 @@ class TestSubtaskProgress:
         transport = ASGITransport(app=server_app.app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             await client.post("/tasks", json={"instruction": "進捗テスト"})
-            session = server_app._active_session
+            session = backend_runtime.active_session
             assert session is not None
             await session._task
             resp = await client.get("/tasks/current")

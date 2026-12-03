@@ -6,6 +6,8 @@ from httpx import ASGITransport
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.state import Goal, Subtask
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, task_events
+from ai_desktop_agent.server.routes import stream_routes, task_routes
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskRecord
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -29,8 +31,8 @@ def test_reconnect_reports_tasks_that_finished_while_offline(store):
     with client.websocket_connect("/ws") as ws:
         states = {task["vm_id"]: task["state"] for task in ws.receive_json()["tasks"]}
         assert states["A"] == "failed"
-    assert not server._ws_state_cbs
-    assert not server._ws_action_cbs
+    assert not backend_runtime.ws_state_cbs
+    assert not backend_runtime.ws_action_cbs
 
 
 async def test_snapshot_includes_all_running_vms_and_overrides_stale_storage(store, monkeypatch):
@@ -43,9 +45,9 @@ async def test_snapshot_includes_all_running_vms_and_overrides_stale_storage(sto
         session.loop.plan_ready([Subtask("s", "保存する")])
         session._task = SimpleNamespace(done=lambda: False)
         sessions.append(session)
-    monkeypatch.setattr(server, "_sessions", {s.id: s for s in sessions})
-    monkeypatch.setattr(server, "_active_session", sessions[-1])
-    snapshot = await server._task_snapshot()
+    monkeypatch.setattr(backend_runtime, "sessions", {s.id: s for s in sessions})
+    monkeypatch.setattr(backend_runtime, "active_session", sessions[-1])
+    snapshot = await task_events.task_snapshot()
     assert {s.vm_id for s in snapshot} == {"A", "B"}
     assert all(s.is_running and s.state == "executing" for s in snapshot)
     async with AsyncClient(
@@ -60,7 +62,7 @@ async def test_snapshot_includes_all_running_vms_and_overrides_stale_storage(sto
 
 async def test_restored_task_includes_vm_id(store):
     store.save(TaskRecord("done", "保存する", "completed", success=True, vm_id="desktop"))
-    result = await server.get_current_task()
+    result = await task_routes.get_current_task()
     assert result.vm_id == "desktop"
 
 
@@ -85,14 +87,16 @@ async def test_a_slow_viewer_cannot_block_task_events(store, monkeypatch):
 
     session = TaskSession(llm=MockLLMProvider(), display=FakeDisplayBackend(), vm_id="A")
     session.loop.start(Goal(description="保存する"))
-    endpoint = asyncio.create_task(server.websocket_endpoint(SlowViewer()))
+    endpoint = asyncio.create_task(stream_routes.websocket_endpoint(SlowViewer()))
     try:
         await asyncio.wait_for(started.wait(), timeout=2)
         await asyncio.wait_for(
-            server._fanout(server._ws_state_cbs, session, session.loop.state, session.loop.context),
+            task_events.fanout(
+                backend_runtime.ws_state_cbs, session, session.loop.state, session.loop.context
+            ),
             timeout=0.2,
         )
     finally:
         endpoint.cancel()
         await asyncio.gather(endpoint, return_exceptions=True)
-    assert not server._ws_state_cbs
+    assert not backend_runtime.ws_state_cbs

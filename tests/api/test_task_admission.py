@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
+from ai_desktop_agent.server import api_models, backend_runtime, task_admission, task_submission
 from ai_desktop_agent.server import app as server
-from ai_desktop_agent.server import task_admission
 from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY, AuthenticatedClient
 
 
@@ -23,7 +23,7 @@ def now(monkeypatch):
 
 
 def accepted():
-    return server.TaskStatus(
+    return api_models.TaskStatus(
         session_id="accepted",
         state="completed",
         is_running=False,
@@ -45,9 +45,9 @@ async def test_excess_tasks_are_rejected_while_existing_requests_are_waiting(mon
         await release.wait()
         return accepted()
 
-    monkeypatch.setattr(server, "_create_new_task", blocked)
+    monkeypatch.setattr(task_submission, "_create_new_task", blocked)
     stop = Mock()
-    monkeypatch.setattr(server, "_active_session", SimpleNamespace(id="live", stop=stop))
+    monkeypatch.setattr(backend_runtime, "active_session", SimpleNamespace(id="live", stop=stop))
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -75,7 +75,7 @@ async def test_excess_tasks_are_rejected_while_existing_requests_are_waiting(mon
 
 async def test_task_bursts_are_limited_even_when_each_request_finishes(monkeypatch, now):
     start = AsyncMock(return_value=accepted())
-    monkeypatch.setattr(server, "_create_new_task", start)
+    monkeypatch.setattr(task_submission, "_create_new_task", start)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -95,7 +95,7 @@ async def test_task_bursts_are_limited_even_when_each_request_finishes(monkeypat
 
 
 async def test_new_sessions_and_forwarded_addresses_do_not_reset_the_limit(monkeypatch, now):
-    monkeypatch.setattr(server, "_create_new_task", AsyncMock(return_value=accepted()))
+    monkeypatch.setattr(task_submission, "_create_new_task", AsyncMock(return_value=accepted()))
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -111,7 +111,7 @@ async def test_new_sessions_and_forwarded_addresses_do_not_reset_the_limit(monke
 
 
 async def test_unauthenticated_submissions_do_not_consume_operator_capacity(monkeypatch, now):
-    monkeypatch.setattr(server, "_create_new_task", AsyncMock(return_value=accepted()))
+    monkeypatch.setattr(task_submission, "_create_new_task", AsyncMock(return_value=accepted()))
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -168,7 +168,7 @@ async def test_failed_or_abandoned_requests_release_their_pending_capacity(monke
             await asyncio.Event().wait()
         raise RuntimeError("controlled failure")
 
-    monkeypatch.setattr(server, "_create_new_task", fail)
+    monkeypatch.setattr(task_submission, "_create_new_task", fail)
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -195,7 +195,7 @@ async def test_failed_or_abandoned_requests_release_their_pending_capacity(monke
                     request.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await request
-        monkeypatch.setattr(server, "_create_new_task", AsyncMock(return_value=accepted()))
+        monkeypatch.setattr(task_submission, "_create_new_task", AsyncMock(return_value=accepted()))
         assert (await api.post("/tasks", json={"instruction": "after failure"})).status_code == 200
 
 
@@ -212,7 +212,7 @@ async def test_cancelled_storage_checks_keep_capacity_until_the_worker_finishes(
                 entered.set()
         assert release.wait(5)
 
-    monkeypatch.setattr(server, "_store", SimpleNamespace(check_writable=check_writable))
+    monkeypatch.setattr(backend_runtime, "store", SimpleNamespace(check_writable=check_writable))
     async with AuthenticatedClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://test"
     ) as api:
@@ -234,5 +234,5 @@ async def test_cancelled_storage_checks_keep_capacity_until_the_worker_finishes(
         finally:
             release.set()
             await asyncio.gather(*requests, return_exceptions=True)
-        monkeypatch.setattr(server, "_create_new_task", AsyncMock(return_value=accepted()))
+        monkeypatch.setattr(task_submission, "_create_new_task", AsyncMock(return_value=accepted()))
         assert (await api.post("/tasks", json={"instruction": "after drain"})).status_code == 200

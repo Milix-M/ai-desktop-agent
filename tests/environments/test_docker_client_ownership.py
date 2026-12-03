@@ -12,6 +12,7 @@ import pytest
 from httpx import ASGITransport
 
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.vm_control import DockerUnavailableError, VmController
 from ai_desktop_agent.server.vm_pool import VmPool
 from tests.http import AuthenticatedClient
@@ -77,11 +78,13 @@ async def test_each_vm_api_operation_closes_its_owned_docker_client(monkeypatch,
     client.containers.get.return_value = container
     monkeypatch.setattr(docker, "from_env", Mock(return_value=client))
     monkeypatch.setenv("USE_KVM", "true")
-    monkeypatch.setattr(server, "_get_vm_controller", lambda: VmController(container_name="vm-1"))
+    monkeypatch.setattr(
+        backend_runtime, "vm_controller", lambda: VmController(container_name="vm-1")
+    )
     monkeypatch.setattr(VmController, "_qmp_status", lambda _: None)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as browser:
@@ -161,11 +164,13 @@ async def test_disconnecting_a_vm_request_drains_the_worker_before_closing_its_c
     client.ping.side_effect = ping
     monkeypatch.setattr(docker, "from_env", Mock(return_value=client))
     monkeypatch.setenv("USE_KVM", "true")
-    monkeypatch.setattr(server, "_get_vm_controller", lambda: VmController(container_name="vm-1"))
+    monkeypatch.setattr(
+        backend_runtime, "vm_controller", lambda: VmController(container_name="vm-1")
+    )
     monkeypatch.setattr(VmController, "_qmp_status", lambda _: None)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server.app), base_url="http://test"
     ) as browser:

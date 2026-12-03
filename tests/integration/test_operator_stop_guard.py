@@ -16,6 +16,7 @@ from ai_desktop_agent.agent.budget import ExecutionLimits
 from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision, VerificationResult
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AuthenticatedClient
@@ -125,9 +126,9 @@ async def test_stop_outlives_a_cancel_suppressing_sdk_wrapper_and_failed_vnc_sto
         assert record.current_subtask_index == 0 and completed == [False]
         assert all(action.action_type == "subtask_complete" for action in record.actions)
         assert not display.is_connected
-        monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"
         ) as client:

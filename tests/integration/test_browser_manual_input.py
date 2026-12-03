@@ -16,6 +16,7 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, task_events
 from ai_desktop_agent.server.browser_access import ALLOWED_ORIGINS
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -100,7 +101,7 @@ async def test_browser_handoff_accepts_input_only_while_the_model_is_waiting(
     finish_agent = asyncio.Event()
     corrupt_next_state = asyncio.Event()
     stall_state = asyncio.Event()
-    original_send = server._send_json
+    original_send = task_events.send_json
 
     async def send_status(ws, payload, timeout=5.0):
         # Keep the status socket and heartbeat healthy while the application
@@ -113,7 +114,7 @@ async def test_browser_handoff_accepts_input_only_while_the_model_is_waiting(
         return await original_send(ws, payload, timeout)
 
     if status_channel in {"malformed", "stalled"}:
-        monkeypatch.setattr(server, "_send_json", send_status)
+        monkeypatch.setattr(task_events, "send_json", send_status)
 
     class ManualProvider(MockLLMProvider):
         async def decide_next_action(self, *args, **kwargs):
@@ -148,12 +149,12 @@ async def test_browser_handoff_accepts_input_only_while_the_model_is_waiting(
         sessions.append(session)
         return session
 
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     # The fixture replaces environment discovery and model decisions. HTTP auth,
     # task state, WebSocket synchronization, noVNC and desktop input remain real.
     original_origins = ALLOWED_ORIGINS[:]
