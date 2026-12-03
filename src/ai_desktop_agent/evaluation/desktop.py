@@ -45,7 +45,7 @@ from ai_desktop_agent.server.desktop_resources import DesktopResources
 from ai_desktop_agent.server.persistence import atomic_json
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
-from ai_desktop_agent.vm.async_io import run_display_call
+from ai_desktop_agent.vm.async_io import run_display_call, wait_for_worker
 from ai_desktop_agent.vm.vnc_client import VNCClient
 
 ENV = {"DISPLAY": ":0", "XAUTHORITY": "/home/agent/.Xauthority", "LANG": "C.UTF-8"}
@@ -76,13 +76,11 @@ async def cleanup_all(steps, result):
                 result.setdefault("cleanup_errors", []).append(redact(f"{name}: {error}"))
 
     closing = asyncio.create_task(perform())
-    cancelled = False
-    while True:
-        try:
-            await asyncio.shield(closing)
-            return cancelled
-        except asyncio.CancelledError:
-            cancelled = True
+    try:
+        await wait_for_worker(closing)
+    except asyncio.CancelledError:
+        return True
+    return False
 
 
 def remove_resources(resources, *, force=False):

@@ -6,6 +6,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
+from anyio import CancelScope
+
 
 async def run_display_call[T](fn: Callable[..., T], *args, **kwargs) -> T:
     # Drain an in-flight operation before allowing another task to own this display.
@@ -18,6 +20,17 @@ async def wait_for_worker[T](worker: asyncio.Future[T]) -> T:
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
+        await drain_after_cancel(worker)
+        if not worker.cancelled():
+            worker.exception()  # retrieve failures while preserving cancellation
+        raise
+
+
+async def drain_after_cancel(worker: asyncio.Future) -> None:
+    """Wait for owned work to settle; the caller decides which exception to propagate."""
+    # ASGI cancel scopes deliver cancellation at every checkpoint. Shield the wait
+    # as well as the worker, while still handling explicit repeated Task.cancel().
+    with CancelScope(shield=True):
         while not worker.done():
             try:
                 await asyncio.shield(worker)
@@ -25,9 +38,6 @@ async def wait_for_worker[T](worker: asyncio.Future[T]) -> T:
                 continue
             except Exception:
                 break
-        if not worker.cancelled():
-            worker.exception()  # retrieve failures while preserving cancellation
-        raise
 
 
 def vm_call[T](fn: Callable[..., T], *args, **kwargs) -> T:

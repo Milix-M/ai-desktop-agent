@@ -26,7 +26,7 @@ from ai_desktop_agent.server.persistence import (
 )
 from ai_desktop_agent.server.workspaces import identifier
 from ai_desktop_agent.validation import validate_text
-from ai_desktop_agent.vm.async_io import run_display_call, vm_call
+from ai_desktop_agent.vm.async_io import run_display_call, vm_call, wait_for_worker
 
 logger = logging.getLogger(__name__)
 
@@ -131,15 +131,12 @@ class AndroidProvisioner:
             cancelled = False
             if task is not None:
                 task.cancel()
-                while not task.done():
-                    try:
-                        await asyncio.shield(task)
-                    except asyncio.CancelledError:
-                        cancelled |= bool(asyncio.current_task().cancelling())
-                    except Exception:
-                        logger.exception("Android provisioningの終了に失敗")
-                if not task.cancelled():
-                    task.exception()
+                try:
+                    await wait_for_worker(task)
+                except asyncio.CancelledError:
+                    cancelled = bool(asyncio.current_task().cancelling())
+                except Exception:
+                    logger.exception("Android provisioningの終了に失敗")
                 self._task = None
             for attempt in attempts:
                 try:
