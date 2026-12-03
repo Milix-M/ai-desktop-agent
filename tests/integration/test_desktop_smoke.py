@@ -220,13 +220,13 @@ async def test_replayed_submission_appends_once_via_real_vnc(desktop, tmp_path, 
         session = TaskSession(llm=MockLLMProvider(), display=display, store=store, decision=None)
 
         async def finish():
-            await session._execute_recorded_action(
+            await session.execution.execute_recorded_action(
                 Action(ActionType.TYPE, {"text": f"printf 'once\\n' >> {shlex.quote(proof)}\n"}),
                 "1行追記する",
             )
             session.loop.context.state = AgentState.COMPLETED
 
-        session._execute_phase = finish
+        session.execution.run = finish
         made.append(session)
         return session
 
@@ -291,7 +291,7 @@ async def test_stale_controls_do_not_touch_a_replacement_with_real_vnc(
             session.ready.set()
             await asyncio.Event().wait()
 
-        session._execute_phase = wait
+        session.execution.run = wait
         made.append(session)
         return session
 

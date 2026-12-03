@@ -144,7 +144,7 @@ async def test_limited_adapter_keeps_both_absolute_axes_correct_for_real_resized
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask("point", "報告の位置へ移動する")])
     try:
-        await session._execute_phase()
+        await session.execution.run()
         if operation == "drag":
             assert display.drags == [{"start": (1277, 205), "end": (1277, 455), "button": 1}]
         else:
@@ -205,7 +205,7 @@ async def test_click_uses_current_desktop_size_when_the_desktop_grows_before_zoo
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask("target", "Click the button")])
     try:
-        await session._execute_phase()
+        await session.execution.run()
         frames = [
             call.kwargs["screenshot"].to_pil().size
             for call in model.decide_next_action.await_args_list

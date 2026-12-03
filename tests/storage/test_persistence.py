@@ -133,7 +133,7 @@ async def test_failed_completion_write_cannot_report_a_successful_task(tmp_path)
     async def finish():
         session.loop.context.state = AgentState.COMPLETED
 
-    session._execute_phase = finish
+    session.execution.run = finish
     assert await session.run("報告書を保存する") is False
     assert session.loop.state == AgentState.FAILED
     assert store.load(session.id).state == "failed"

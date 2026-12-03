@@ -28,9 +28,7 @@ from ai_desktop_agent.server.api_models import (
 from ai_desktop_agent.server.persistence import DeletionError
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskRecord
-from ai_desktop_agent.vm.async_io import (
-    run_display_call,
-)
+from ai_desktop_agent.vm.async_io import run_display_call
 
 router = APIRouter()
 

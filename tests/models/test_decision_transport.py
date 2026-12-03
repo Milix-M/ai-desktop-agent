@@ -177,7 +177,7 @@ async def test_recovery_without_an_option_probability_defers_to_the_main_model(t
     session.loop.verify_failed()
     session._pending_error = ErrorContext(action, "保存を確認できない", 0)
     try:
-        await session._recover_phase()
+        await session.recovery.run()
         llm.recover_from_error.assert_awaited_once()
         assert session.decision_escalations == 1
     finally:
@@ -437,12 +437,12 @@ async def test_failed_decision_attempts_remain_in_persisted_usage_when_the_llm_r
     session.loop.wait_complete()
     try:
         if phase == "verify":
-            await session._verify_phase()
+            await session.verification.run()
             llm.verify_result.assert_awaited_once()
             assert session.loop.state == AgentState.COMPLETED
         else:
             session.loop.verify_failed()
-            await session._recover_phase()
+            await session.recovery.run()
             llm.recover_from_error.assert_awaited_once()
             assert session.loop.state == AgentState.EXECUTING
         record = store.load(session.id)
@@ -486,10 +486,10 @@ async def test_interrupted_decision_requests_are_closed_counted_and_never_retrie
         session.loop.action_executed()
         session.loop.wait_complete()
         if phase == "verify":
-            await session._verify_phase()
+            await session.verification.run()
         else:
             session.loop.verify_failed()
-            await session._recover_phase()
+            await session.recovery.run()
 
     session._run_task = run_phase
     task = asyncio.create_task(session.run("文書を保存する"))

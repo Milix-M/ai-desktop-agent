@@ -22,8 +22,8 @@ from ai_desktop_agent.agent.llm.types import (
 from ai_desktop_agent.agent.state import Subtask
 from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server import backend_runtime
-from ai_desktop_agent.server import session as session_module
 from ai_desktop_agent.server.session import TaskSession
+from ai_desktop_agent.server.session_phases import execution
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 from tests.http import AuthenticatedClient
@@ -188,7 +188,7 @@ async def test_operator_stop_prevents_late_responses_errors_or_actions(
         restart_vm = staticmethod(restart)
 
     monkeypatch.setattr("ai_desktop_agent.server.vm_pool.VmPool", Pool)
-    monkeypatch.setattr(session_module, "RESTART_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(execution, "RESTART_SETTLE_SECONDS", 0)
     completed = []
     session.on_complete(completed.append)
     try:

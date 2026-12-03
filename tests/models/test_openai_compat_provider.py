@@ -312,15 +312,15 @@ class TestOpenAICompatProvider:
         read = Subtask("read", "依頼書を読む")
         write = Subtask("write", "報告に転記")
         screen = self._fake_screenshot()
-        await session._decide_action(read, screen)
-        await session._decide_action(write, screen)
-        await session._decide_action(write, screen)
+        await session.selection.decide_action(read, screen)
+        await session.selection.decide_action(write, screen)
+        await session.selection.decide_action(write, screen)
         for call in provider._call.await_args_list[1:]:
             assert note in call.args[0]
 
         other = TaskSession(llm=provider, display=FakeDisplayBackend())
         other.loop.start(Goal("別の依頼書を読む"))
-        await other._decide_action(read, screen)
+        await other.selection.decide_action(read, screen)
         assert note not in provider._call.await_args.args[0]
 
     @pytest.mark.asyncio

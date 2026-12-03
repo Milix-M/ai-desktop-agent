@@ -55,7 +55,7 @@ class TestPlatformThreading:
         session = TaskSession(llm=llm, display=FakeDisplayBackend(), vm_id="and-abc")
         shot = FakeDisplayBackend().capture_screen()
         assert isinstance(shot, Screenshot)
-        await session._decide_action(Subtask(id="s1", description="d"), shot)
+        await session.selection.decide_action(Subtask(id="s1", description="d"), shot)
         assert seen.get("platform") == PLATFORM_ANDROID
 
     @pytest.mark.asyncio
@@ -72,7 +72,7 @@ class TestPlatformThreading:
         llm = _SpyLLM()
         session = TaskSession(llm=llm, display=FakeDisplayBackend(), vm_id="vm-abc")
         shot = FakeDisplayBackend().capture_screen()
-        await session._decide_action(Subtask(id="s1", description="d"), shot)
+        await session.selection.decide_action(Subtask(id="s1", description="d"), shot)
         assert seen.get("platform") == PLATFORM_LINUX
 
 
@@ -106,7 +106,7 @@ class TestEmptyDecideRetry:
 
         session = TaskSession(llm=_FlakyLLM(), display=FakeDisplayBackend())
         shot = FakeDisplayBackend().capture_screen()
-        out = await session._decide_action(Subtask(id="s1", description="d"), shot)
+        out = await session.selection.decide_action(Subtask(id="s1", description="d"), shot)
         assert out.reasoning == "retry-ok"
         assert len(calls) == 3
         assert session.loop.context.action_history == []
@@ -115,7 +115,7 @@ class TestEmptyDecideRetry:
     @pytest.mark.asyncio
     async def test_gives_up_after_cap(self, session_retry_sleep):
         from ai_desktop_agent.agent.state import Subtask
-        from ai_desktop_agent.server.session import MAX_EMPTY_RETRIES
+        from ai_desktop_agent.server.session_phases.selection import MAX_EMPTY_RETRIES
 
         calls = []
 
@@ -126,7 +126,7 @@ class TestEmptyDecideRetry:
 
         session = TaskSession(llm=_DeadLLM(), display=FakeDisplayBackend())
         with pytest.raises(ValueError, match="空応答"):
-            await session._decide_action(
+            await session.selection.decide_action(
                 Subtask(id="s1", description="d"), FakeDisplayBackend().capture_screen()
             )
         assert len(calls) == MAX_EMPTY_RETRIES + 1
@@ -151,7 +151,7 @@ class TestEmptyDecideRetry:
 
         session = TaskSession(llm=_BoomLLM(), display=FakeDisplayBackend())
         with pytest.raises(RuntimeError, match="API down"):
-            await session._decide_action(
+            await session.selection.decide_action(
                 Subtask(id="s1", description="d"), FakeDisplayBackend().capture_screen()
             )
         assert len(calls) == 1
@@ -175,7 +175,7 @@ class TestEmptyDecideRetry:
 
         session = TaskSession(llm=_ChoppyLLM(), display=FakeDisplayBackend())
         shot = FakeDisplayBackend().capture_screen()
-        out = await session._decide_action(Subtask(id="s1", description="d"), shot)
+        out = await session.selection.decide_action(Subtask(id="s1", description="d"), shot)
         assert out.reasoning == "retry-ok"
         assert len(calls) == 3
         assert [call.args for call in session_retry_sleep.await_args_list] == [(2.0,), (4.0,)]
@@ -194,7 +194,7 @@ class TestEmptyDecideRetry:
 
         session = TaskSession(llm=_BadParamsLLM(), display=FakeDisplayBackend())
         with pytest.raises(ValueError, match="必須パラメータ"):
-            await session._decide_action(
+            await session.selection.decide_action(
                 Subtask(id="s1", description="d"), FakeDisplayBackend().capture_screen()
             )
         assert len(calls) == 1

@@ -3,14 +3,10 @@
 import uuid
 from collections.abc import Callable
 
-from ai_desktop_agent.server.schedules import (
-    Scheduler,
-)
+from ai_desktop_agent.server.schedules import Scheduler
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
-from ai_desktop_agent.server.vm_control import (
-    get_vm_controller,
-)
+from ai_desktop_agent.server.vm_control import get_vm_controller
 from ai_desktop_agent.server.vm_creations import (
     CreationStore,
     VmCreationService,

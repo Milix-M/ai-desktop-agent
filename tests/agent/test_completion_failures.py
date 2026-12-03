@@ -370,11 +370,11 @@ def test_successful_background_actions_do_not_require_a_repaint(tmp_path):
     session.loop.context.action_history.append(
         ActionRecord(Action(ActionType.NOTE_READ, {"title": "progress"}), True)
     )
-    assert not session._is_screen_unchanged(image)
+    assert not session.selection.is_screen_unchanged(image)
     session.loop.context.action_history.append(
         ActionRecord(Action(ActionType.LEFT_CLICK, {"x": 4, "y": 4}), True)
     )
-    assert session._is_screen_unchanged(image)
+    assert session.selection.is_screen_unchanged(image)
 
 
 async def test_invalid_workspace_batch_is_corrected_before_dispatch(tmp_path):
@@ -394,7 +394,9 @@ async def test_invalid_workspace_batch_is_corrected_before_dispatch(tmp_path):
     )
     goal = Goal(description="File the documents")
     session.loop.start(goal)
-    result = await session._decide_action(Subtask("s1", "inspect"), Screenshot(b"frame", 20, 20))
+    result = await session.selection.decide_action(
+        Subtask("s1", "inspect"), Screenshot(b"frame", 20, 20)
+    )
     assert result.action.action_type == ActionType.WAIT
     assert (
         "duplicate source" in provider.decide_next_action.await_args.kwargs["goal"].constraints[-1]

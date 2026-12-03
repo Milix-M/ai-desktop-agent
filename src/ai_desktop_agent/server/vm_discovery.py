@@ -17,9 +17,7 @@ from ai_desktop_agent.server.networks import (
     LABEL_VM_ID,
     EnvironmentNetworks,
 )
-from ai_desktop_agent.server.persistence import (
-    StorageError,
-)
+from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.vm_metadata import VmMetadata
 

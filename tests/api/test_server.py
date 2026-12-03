@@ -178,10 +178,10 @@ class TestWasteReduction:
         sub = Subtask(id="s1", description="d")
         shot = s.display.capture_screen()
         with pytest.raises(ValueError):
-            await s._decide_action(sub, shot)
+            await s.selection.decide_action(sub, shot)
         assert llm.decide_calls == 6  # 初回は従来通り上限まで吸収
         with pytest.raises(ValueError):
-            await s._decide_action(sub, shot)
+            await s.selection.decide_action(sub, shot)
         assert llm.decide_calls == 6 + 2  # 連続失敗時は早期打切り
         assert s._consec_empty_decides == 2
         assert [call.args for call in session_retry_sleep.await_args_list] == [
@@ -219,7 +219,7 @@ class TestWasteReduction:
         s._consec_empty_decides = 1
         sub = Subtask(id="s1", description="d")
         # 前回失敗扱いのため最大2試行。1回失敗→2回目成功で復帰する
-        out = await s._decide_action(sub, s.display.capture_screen())
+        out = await s.selection.decide_action(sub, s.display.capture_screen())
         assert out.action.action_type == ActionType.WAIT
         assert s._consec_empty_decides == 0
         session_retry_sleep.assert_awaited_once_with(2.0)
@@ -241,7 +241,7 @@ class TestWasteReduction:
         s.loop.start(Goal(description="g"))
         s.loop.understanding_done()
         s.loop.plan_ready([Subtask(id="s1", description="d")])
-        await s._execute_phase()
+        await s.execution.run()
         executor_sleep.assert_awaited_once_with(0.1)
         session_retry_sleep.assert_not_awaited()
 

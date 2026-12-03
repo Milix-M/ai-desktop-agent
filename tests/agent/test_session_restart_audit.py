@@ -11,8 +11,8 @@ import pytest
 from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision, RecoveryPlan, RecoveryStrategy
-from ai_desktop_agent.server import session as session_module
 from ai_desktop_agent.server.session import TaskSession
+from ai_desktop_agent.server.session_phases import execution
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.server.vm_pool import VmPool
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
@@ -48,7 +48,7 @@ async def test_restart_records_the_original_model_evidence_and_owns_its_client(
     client = Mock()
     factory = Mock(return_value=client)
     monkeypatch.setattr(docker, "from_env", factory)
-    monkeypatch.setattr(session_module, "RESTART_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(execution, "RESTART_SETTLE_SECONDS", 0)
 
     def restart(pool, vm_id):
         assert vm_id == session.vm_id and pool._docker() is client

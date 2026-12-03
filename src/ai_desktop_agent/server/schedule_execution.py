@@ -1,8 +1,6 @@
 """Submit scheduled work and retire disposable environments."""
 
-from fastapi import (
-    HTTPException,
-)
+from fastapi import HTTPException
 
 from ai_desktop_agent.server import backend_runtime, task_submission, vm_access
 from ai_desktop_agent.server.api_models import CreateTaskRequest
@@ -11,9 +9,7 @@ from ai_desktop_agent.server.schedules import (
     EnvironmentStartingError,
     Schedule,
 )
-from ai_desktop_agent.server.submissions import (
-    key_digest,
-)
+from ai_desktop_agent.server.submissions import key_digest
 from ai_desktop_agent.vm.async_io import (
     VmCreationBusyError,
     run_vm_call,

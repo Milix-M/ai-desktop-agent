@@ -51,7 +51,7 @@ async def test_only_a_recent_matching_click_triggers_a_second_image_decision(his
     for action in history:
         session.loop.record_action(action, True)
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert model.decide_next_action.await_count == (2 if zoomed else 1)
         assert [
             call.kwargs.get("is_zoomed", False) for call in model.decide_next_action.call_args_list
@@ -86,12 +86,12 @@ async def test_completion_chosen_from_a_zoomed_image_requires_fresh_visual_verif
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask("inspect", "inspect", expected_outcome="report is saved")])
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.loop.state == AgentState.VERIFYING
         model.verify_result.assert_not_awaited()
         assert display.clicks == []
         assert session.loop.context.action_history[-1].action == completed.action
-        await session._verify_phase()
+        await session.verification.run()
         model.verify_result.assert_awaited_once()
         frame = model.verify_result.call_args.kwargs["screenshot"]
         assert (frame.width, frame.height) == (640, 480) and frame.image_bytes

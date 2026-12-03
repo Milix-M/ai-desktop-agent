@@ -74,14 +74,14 @@ async def test_replan_starts_new_step_without_crediting_actions_from_the_replace
     plan = RecoveryPlan(RecoveryStrategy.REPLAN_SUBTASK, [], "choose a new target", True)
     session = recovering(plan)
     try:
-        await session._recover_phase()
+        await session.recovery.run()
         session.llm.decide_next_action = AsyncMock(
             side_effect=[
                 decision(ActionType.SUBTASK_COMPLETE),
                 decision(ActionType.MOUSE_MOVE, {"x": 20, "y": 30}),
             ]
         )
-        await session._execute_phase()
+        await session.execution.run()
         assert session.display.mouse_moves == [(20, 30)]
         assert session.loop.state == AgentState.VERIFYING
     finally:
@@ -98,13 +98,13 @@ async def test_failed_recovery_note_reports_its_own_error_to_the_next_planner():
         )
     )
     try:
-        await session._recover_phase()
+        await session.recovery.run()
         failed = session.loop.context.action_history[-1]
         assert not failed.success and failed.error_message
         session.llm.recover_from_error = AsyncMock(
             return_value=RecoveryPlan(RecoveryStrategy.GIVE_UP, [], "cannot find note", False)
         )
-        await session._recover_phase()
+        await session.recovery.run()
         observed = session.llm.recover_from_error.await_args.args[0]
         assert observed.error_message == failed.error_message
         assert failed.error_message in session.snapshot().error_message

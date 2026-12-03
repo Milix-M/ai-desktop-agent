@@ -19,7 +19,7 @@ async def test_alternating_dismissals_on_animated_view_stop_before_dispatch():
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask("s1", "leave the current view")])
     session._capture_screenshot = AsyncMock(side_effect=[screen(i) for i in range(5)])
-    session._decide_action = AsyncMock(
+    session.selection.decide_action = AsyncMock(
         side_effect=[
             ActionDecision(a, "dismiss", 1.0, "close") for a in (BACK, TAP, BACK, BACK, BACK)
         ]
@@ -27,12 +27,12 @@ async def test_alternating_dismissals_on_animated_view_stop_before_dispatch():
     session.executor.wait_for_still = AsyncMock()
     try:
         for _ in range(5):
-            await session._execute_phase()
+            await session.execution.run()
             if session.loop.state.value == "verifying":
                 session.loop.verify_success()
         assert [r.action for r in session.loop.context.action_history] == [BACK, TAP, BACK]
         assert session._failure[0] == "navigation_stalled"
-        assert "タップ(15,20)" in session._decide_action.await_args.args[2].error_message
+        assert "タップ(15,20)" in session.selection.decide_action.await_args.args[2].error_message
     finally:
         await session.aclose()
 
@@ -59,7 +59,7 @@ async def test_failed_swipes_prompt_an_alternative_before_another_dispatch():
     session.loop.plan_ready([Subtask("list", "return to the list")])
     session._capture_screenshot = AsyncMock(side_effect=[screen(i) for i in range(4)])
     first, second, third = drag(170, 330, 40), drag(180, 430, 12), drag(210, 470, 15)
-    session._decide_action = AsyncMock(
+    session.selection.decide_action = AsyncMock(
         side_effect=[
             ActionDecision(a, "navigate", 1.0, "target") for a in (first, second, third, TAP)
         ]
@@ -67,11 +67,13 @@ async def test_failed_swipes_prompt_an_alternative_before_another_dispatch():
     session.executor.wait_for_still = AsyncMock()
     try:
         for _ in range(4):
-            await session._execute_phase()
+            await session.execution.run()
             if session.loop.state.value == "verifying":
                 session.loop.verify_success()
         assert [r.action for r in session.loop.context.action_history] == [first, second, TAP]
-        assert "上向きの画面移動" in session._decide_action.await_args.args[2].error_message
+        assert (
+            "上向きの画面移動" in session.selection.decide_action.await_args.args[2].error_message
+        )
     finally:
         await session.aclose()
 
@@ -105,7 +107,7 @@ def test_repeated_scroll_route_resets_after_interaction():
 
 
 async def test_click_origin_frames_and_original_goal_reach_actor():
-    from ai_desktop_agent.server.session import _image_hash
+    from ai_desktop_agent.server.session_phases.action_policy import _image_hash
 
     llm = MockLLMProvider()
     llm.supports_reference_frames = True
@@ -121,11 +123,11 @@ async def test_click_origin_frames_and_original_goal_reach_actor():
     session._evidence_frames[key] = origin.image_bytes
     session._visited_clicks[(step.id, key)] = 0
     try:
-        await session._decide_action(step, screen(modal=False))
+        await session.selection.decide_action(step, screen(modal=False))
         args = llm.decide_next_action.await_args.kwargs
         assert args["goal"].description == "visit the item once"
         assert args["prior_frames"] == (origin.image_bytes,)
-        await session._decide_action(Subtask("other", "other"), screen(modal=False))
+        await session.selection.decide_action(Subtask("other", "other"), screen(modal=False))
         assert "prior_frames" not in llm.decide_next_action.await_args.kwargs
     finally:
         await session.aclose()

@@ -168,7 +168,7 @@ def test_verifier_credits_readback_until_another_edit():
 
     from ai_desktop_agent.actions.primitives import Action, ActionType
     from ai_desktop_agent.agent.state import ActionRecord
-    from ai_desktop_agent.server.session import TaskSession
+    from ai_desktop_agent.server.session_phases.verification import calc_readback_evidence
 
     batch = Action(
         ActionType.CALC_WRITE, {"ref": "2.1", "cells": [{"address": "C2", "value": "=A2*B2"}]}
@@ -178,14 +178,14 @@ def test_verifier_credits_readback_until_another_edit():
         ActionRecord(Action(ActionType.KEY_COMBO, {"keys": ["ctrl", "s"]}), True),
         ActionRecord(Action(ActionType.SUBTASK_COMPLETE), True),
     ]
-    session = SimpleNamespace(loop=SimpleNamespace(context=SimpleNamespace(action_history=history)))
-    receipt = TaskSession._calc_readback_evidence(session)
+    context = SimpleNamespace(action_history=history)
+    receipt = calc_readback_evidence(context)
     assert "Ctrl+S" in receipt and "=A2*B2" in receipt
     saved_batch = Action(ActionType.CALC_WRITE, {**batch.params, "save": True})
     history[0] = ActionRecord(saved_batch, True)
-    assert "同じ既存文書" in TaskSession._calc_readback_evidence(session)
+    assert "同じ既存文書" in calc_readback_evidence(context)
     history.insert(-1, ActionRecord(Action(ActionType.KEY_COMBO, {"keys": ["ctrl", "z"]}), True))
-    assert TaskSession._calc_readback_evidence(session) == ""
+    assert calc_readback_evidence(context) == ""
 
 
 async def test_fill_chunks_share_target_and_stop_after_first_unconfirmed_batch(

@@ -26,7 +26,7 @@ async def test_alternative_actions_are_executed_recorded_and_explained():
         True,
     )
     session = recovering(plan)
-    await session._recover_phase()
+    await session.recovery.run()
     assert session.display.key_presses == ["escape"]
     assert session.loop.state == AgentState.EXECUTING
     assert session.loop.context.action_history[-1].reasoning == plan.reasoning
@@ -47,7 +47,7 @@ async def test_replan_preserves_completed_work_and_runs_cleanup_actions(tmp_path
     session.loop.context.current_subtask_index = 1
     new_step = Subtask(id="replacement", description="別名で保存する")
     session.llm.decompose_task = AsyncMock(return_value=DecompositionResult([new_step], "new"))
-    await session._recover_phase()
+    await session.recovery.run()
     assert session.display.key_presses == ["escape"]
     assert session.loop.context.subtasks[0] is done
     assert session.loop.context.current_subtask_index == 1
@@ -70,7 +70,7 @@ async def test_current_verification_error_takes_precedence_over_old_failure():
     current = ErrorContext(Action(ActionType.SUBTASK_COMPLETE), "保存されたファイルがありません", 0)
     session._pending_error = current
     session.llm.recover_from_error = AsyncMock(return_value=plan)
-    await session._recover_phase()
+    await session.recovery.run()
     assert session.llm.recover_from_error.call_args.args[0] is current
 
 
@@ -78,11 +78,11 @@ async def test_recovery_obeys_retry_limit():
     plan = RecoveryPlan(RecoveryStrategy.ALTERNATIVE_APPROACH, [], "再試行する", True)
     session = recovering(plan)
     session.loop.context.current_subtask.max_retries = 1
-    await session._recover_phase()
+    await session.recovery.run()
     session.loop.action_executed()
     session.loop.wait_complete()
     session.loop.verify_failed()
-    await session._recover_phase()
+    await session.recovery.run()
     assert session.loop.state == AgentState.FAILED
 
 
@@ -96,7 +96,7 @@ async def test_recovery_cannot_restart_without_permission(monkeypatch):
         True,
     )
     session = recovering(plan)
-    await session._recover_phase()
+    await session.recovery.run()
     restart.assert_not_called()
     assert session.loop.state == AgentState.RECOVERING
     assert not session.loop.context.action_history[-1].success
@@ -120,7 +120,7 @@ async def test_failed_exits_persist_before_completion_and_notify_once(tmp_path, 
             entered.set()
             await asyncio.Event().wait()
 
-        session._execute_phase = wait
+        session.execution.run = wait
     await session.start_async("文書を保存する")
     if outcome == "stop_paused":
         await entered.wait()

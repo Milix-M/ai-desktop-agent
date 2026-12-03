@@ -44,14 +44,10 @@ from ai_desktop_agent.server.routes import (
     task_routes,
     vm_routes,
 )
-from ai_desktop_agent.server.schedules import (
-    Scheduler,
-)
+from ai_desktop_agent.server.schedules import Scheduler
 from ai_desktop_agent.server.session import _drain_task
 from ai_desktop_agent.server.task_admission import TaskAdmissionMiddleware
-from ai_desktop_agent.server.vm_creations import (
-    VmCreationService,
-)
+from ai_desktop_agent.server.vm_creations import VmCreationService
 from ai_desktop_agent.server.webhook import open_task_webhook
 from ai_desktop_agent.vm.async_io import (
     run_display_call,

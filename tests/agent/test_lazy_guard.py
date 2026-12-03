@@ -8,7 +8,8 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.agent.state import AgentState
-from ai_desktop_agent.server.session import MAX_ACTIONS_PER_TASK, TaskSession
+from ai_desktop_agent.server.session import TaskSession
+from ai_desktop_agent.server.session_phases.action_policy import MAX_ACTIONS_PER_TASK
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 
@@ -75,12 +76,12 @@ class TestEmptyCompleteGuard:
         session.loop.start(
             __import__("ai_desktop_agent.agent.state", fromlist=["Goal"]).Goal(description="g")
         )
-        assert session._is_empty_complete(_decision(ActionType.SUBTASK_COMPLETE)) is True
-        assert session._is_empty_complete(_click_decision()) is False
+        assert session.selection.is_empty_complete(_decision(ActionType.SUBTASK_COMPLETE)) is True
+        assert session.selection.is_empty_complete(_click_decision()) is False
         session.loop.record_action(
             Action(action_type=ActionType.LEFT_CLICK, params={"x": 1, "y": 2}), True
         )
-        assert session._is_empty_complete(_decision(ActionType.SUBTASK_COMPLETE)) is False
+        assert session.selection.is_empty_complete(_decision(ActionType.SUBTASK_COMPLETE)) is False
 
 
 class TestMaxActionsCap:
@@ -96,7 +97,7 @@ class TestMaxActionsCap:
             session.loop.record_action(
                 Action(action_type=ActionType.WAIT, params={"seconds": 0.01}), True
             )
-        await session._execute_phase()
+        await session.execution.run()
         assert session.loop.state == AgentState.FAILED
 
 
@@ -130,7 +131,9 @@ class TestZoomDepthCap:
 
         llm = _SequenceLLM([_region(), _region(), _region()])
         session = TaskSession(llm=llm, display=FakeDisplayBackend())
-        out = await session._handle_region_zoom(Subtask(id="s1", description="d"), _region())
+        out = await session.selection.handle_region_zoom(
+            Subtask(id="s1", description="d"), _region()
+        )
         assert out is None
         # Lv0, Lv1 の2回だけ問い合わせる
         assert llm.decide_call_count == 2
@@ -467,13 +470,13 @@ class TestSlowVmGuards:
         from ai_desktop_agent.actions.primitives import Action, ActionType
 
         s = _executing_session(MockLLMProvider())
-        assert s._is_stuck_repeat(_type_decision().action) is False
+        assert s.selection.is_stuck_repeat(_type_decision().action) is False
         for _ in range(2):
             s.loop.record_action(
                 Action(action_type=ActionType.TYPE, params={"text": "hello"}), True
             )
-        assert s._is_stuck_repeat(_type_decision().action) is True
-        assert s._is_stuck_repeat(_type_decision("other").action) is False
+        assert s.selection.is_stuck_repeat(_type_decision().action) is True
+        assert s.selection.is_stuck_repeat(_type_decision("other").action) is False
 
     @pytest.mark.asyncio
     async def test_stuck_repeat_becomes_wait(self, executor_sleep):
@@ -486,10 +489,10 @@ class TestSlowVmGuards:
 
         s.loop.record_action(Action(action_type=ActionType.TYPE, params={"text": "hello"}), True)
         s.loop.record_action(Action(action_type=ActionType.TYPE, params={"text": "hello"}), True)
-        from ai_desktop_agent.server.session import _image_hash
+        from ai_desktop_agent.server.session_phases.action_policy import _image_hash
 
         s._prev_turn_hash = _image_hash((await s._capture_screenshot()).image_bytes)
-        await s._execute_phase()
+        await s.execution.run()
         last = s.loop.context.action_history[-1]
         assert last.action.action_type == ActionType.WAIT
         assert last.success and s.display.text_inputs == []
@@ -499,14 +502,14 @@ class TestSlowVmGuards:
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("executor_sleep")
     async def test_repeated_navigation_still_runs_when_the_screen_changed(self):
-        from ai_desktop_agent.server.session import _image_hash
+        from ai_desktop_agent.server.session_phases.action_policy import _image_hash
 
         action = Action(ActionType.KEY_PRESS, {"key": "down"})
         s = _executing_session(_CaptureLLM(_decision(ActionType.KEY_PRESS, {"key": "down"})))
         for _ in range(2):
             s.loop.record_action(action, True)
         s._prev_turn_hash = _image_hash(b"previous cell selection")
-        await s._execute_phase()
+        await s.execution.run()
         assert s.loop.context.action_history[-1].action == action
         assert s.display.key_presses.count("down") == 1
 
@@ -516,9 +519,9 @@ class TestSlowVmGuards:
 
         llm = _CaptureLLM(_type_decision())
         s = _executing_session(llm)
-        await s._execute_phase()  # 1ターン目（ヒントなし）
+        await s.execution.run()  # 1ターン目（ヒントなし）
         s.loop.verify_success()  # VERIFYING → EXECUTING
-        await s._execute_phase()  # 2ターン目（同一画像→ヒント付き）
+        await s.execution.run()  # 2ターン目（同一画像→ヒント付き）
         hints = [e for e in llm.seen_errors if e is not None]
         assert hints, "無変化ヒントが渡されること"
         assert "変化がありません" in hints[-1].error_message
@@ -588,7 +591,7 @@ class TestVmRestartAction:
             confidence=0.9,
             reasoning="test",
         )
-        await session._execute_vm_restart(decision)
+        await session.execution.execute_vm_restart(decision)
         last = session.loop.context.action_history[-1]
         assert last.action.action_type == ActionType.VM_RESTART
         assert last.success is False
@@ -613,7 +616,9 @@ class TestVmRestartAction:
             return VmInfo(id=vm_id, name=vm_id, status="running")
 
         monkeypatch.setattr("ai_desktop_agent.server.vm_pool.VmPool.restart_vm", restart_vm)
-        monkeypatch.setattr("ai_desktop_agent.server.session.RESTART_SETTLE_SECONDS", 0.0)
+        monkeypatch.setattr(
+            "ai_desktop_agent.server.session_phases.execution.RESTART_SETTLE_SECONDS", 0.0
+        )
 
         session = TaskSession(llm=MockLLMProvider(), display=FakeDisplayBackend())
         session.allow_vm_restart = True
@@ -627,7 +632,7 @@ class TestVmRestartAction:
             confidence=0.9,
             reasoning="test",
         )
-        await session._execute_vm_restart(decision)
+        await session.execution.execute_vm_restart(decision)
         assert restarted == ["vm-test"]
         assert session.loop.state == AgentState.RECOVERING
         assert session._pending_error is not None

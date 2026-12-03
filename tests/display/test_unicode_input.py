@@ -45,7 +45,7 @@ async def test_input_failure_reason_reaches_recovery():
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask(id="s", description="input")])
     session._capture_screenshot = AsyncMock(return_value=display.capture_screen())
-    session._decide_action = AsyncMock(
+    session.selection.decide_action = AsyncMock(
         return_value=ActionDecision(
             action=Action(ActionType.TYPE, {"text": "こんにちは"}),
             expected_effect="input",
@@ -54,8 +54,8 @@ async def test_input_failure_reason_reaches_recovery():
         )
     )
     session.executor.wait_for_still = AsyncMock()
-    await session._execute_phase()
-    await session._verify_phase()
+    await session.execution.run()
+    await session.verification.run()
     assert "Unicode" in session._pending_error.error_message
     assert "Unicode" in session.snapshot().actions[-1].error_message
     assert not vnc._client.mock_calls

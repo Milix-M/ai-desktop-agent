@@ -65,7 +65,7 @@ class TestSessionGuards:
             confidence=1.0,
             reasoning="",
         )
-        out = s._clamp_decision(d, _real_ss())
+        out = s.selection.clamp_decision(d, _real_ss())
         assert out.action.params == {"x": 1023, "y": 0}
 
     def test_repeat_click_detected(self, session):
@@ -75,13 +75,13 @@ class TestSessionGuards:
             True,
         )
         assert (
-            s._is_repeat_click(
+            s.selection.is_repeat_click(
                 Action(action_type=ActionType.LEFT_CLICK, params={"x": 103, "y": 102})
             )
             is True
         )
         assert (
-            s._is_repeat_click(
+            s.selection.is_repeat_click(
                 Action(action_type=ActionType.LEFT_CLICK, params={"x": 500, "y": 500})
             )
             is False
@@ -99,7 +99,7 @@ class TestSessionGuards:
             action=Action(action_type=ActionType.LEFT_CLICK, params={"x": 1, "y": 1}),
             success=True,
         )
-        assert await s._verify_click_effect(rec) is False
+        assert await s.verification.verify_click_effect(rec) is False
 
     @pytest.mark.asyncio
     async def test_verify_uses_changed_settled_frame(self, session):
@@ -112,7 +112,7 @@ class TestSessionGuards:
         s._settled_click = _real_ss()
         s.display.capture_raw = Mock(side_effect=AssertionError("unexpected capture"))
         rec = ActionRecord(Action(ActionType.LEFT_CLICK, {"x": 1, "y": 1}), True)
-        assert await s._verify_click_effect(rec)
+        assert await s.verification.verify_click_effect(rec)
         s.display.capture_raw.assert_not_called()
 
 
@@ -132,13 +132,13 @@ async def test_navigation_stops_and_records_the_failed_key(tmp_path):
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask(id="s", description="move")])
     session._capture_screenshot = AsyncMock(return_value=_real_ss())
-    session._decide_action = AsyncMock(
+    session.selection.decide_action = AsyncMock(
         return_value=ActionDecision(
             Action(ActionType.KEY_PRESS, {"key": "down"}), "move", 1.0, "test", repeats=3
         )
     )
     session.executor.wait_for_still = AsyncMock(return_value=None)
-    await session._execute_phase()
+    await session.execution.run()
     assert display.key_press.call_count == 2
     assert [r.success for r in session.loop.context.action_history] == [True, False]
 
@@ -152,9 +152,9 @@ def test_return_to_list_is_not_an_immediate_repeat():
     open_row = Action(ActionType.LEFT_CLICK, {"x": 104, "y": 61})
     session.loop.record_action(open_row, True)
     session.loop.record_action(Action(ActionType.WAIT, {"seconds": 2}), True)
-    assert session._is_repeat_click(open_row)
+    assert session.selection.is_repeat_click(open_row)
     session.loop.record_action(Action(ActionType.KEY_PRESS, {"key": "escape"}), True)
-    assert not session._is_repeat_click(open_row)
+    assert not session.selection.is_repeat_click(open_row)
 
 
 async def test_return_without_progress_is_reported_to_model(tmp_path):
@@ -177,7 +177,7 @@ async def test_return_without_progress_is_reported_to_model(tmp_path):
     session._capture_screenshot = AsyncMock(
         side_effect=[first.with_overlay(0, 0), detail, first.with_overlay(45, 50)]
     )
-    session._decide_action = AsyncMock(
+    session.selection.decide_action = AsyncMock(
         side_effect=[
             ActionDecision(action, "observe", 1.0, "test") for action in (open_row, back, wait)
         ]
@@ -185,9 +185,9 @@ async def test_return_without_progress_is_reported_to_model(tmp_path):
     session.executor.wait_for_still = AsyncMock(return_value=detail)
     try:
         for _ in range(3):
-            await session._execute_phase()
-            await session._verify_phase()
-        error = session._decide_action.await_args_list[-1].args[2]
+            await session.execution.run()
+            await session.verification.run()
+        error = session.selection.decide_action.await_args_list[-1].args[2]
         assert error.action == open_row
         assert "同じ表示に戻りました" in error.error_message
     finally:

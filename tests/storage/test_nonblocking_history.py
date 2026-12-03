@@ -216,7 +216,7 @@ async def test_pause_save_failure_returns_503_and_stops_the_owner(tmp_path, monk
         executing.set()
         await asyncio.Event().wait()
 
-    session._execute_phase = wait
+    session.execution.run = wait
     monkeypatch.setattr(backend_runtime, "active_session", session)
     await session.start_async("保存する")
     await asyncio.wait_for(executing.wait(), 1)

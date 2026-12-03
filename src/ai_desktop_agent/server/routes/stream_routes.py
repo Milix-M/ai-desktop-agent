@@ -15,13 +15,9 @@ from fastapi import (
 from ai_desktop_agent.privacy import redact_data
 from ai_desktop_agent.server import backend_runtime, task_events, vm_access
 from ai_desktop_agent.server.persistence import StorageError
-from ai_desktop_agent.server.vm_control import (
-    DockerUnavailableError,
-)
+from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.websocket_io import close_websocket
-from ai_desktop_agent.vm.async_io import (
-    run_vm_call,
-)
+from ai_desktop_agent.vm.async_io import run_vm_call
 
 logger = logging.getLogger(__name__)
 

@@ -298,7 +298,7 @@ async def test_recovery_can_request_input_and_stale_approval_cannot_release_next
     )
     previous_id = None
     for _ in range(2):
-        task = asyncio.create_task(session._execute_recovery_actions(plan, 0))
+        task = asyncio.create_task(session.recovery.execute_recovery_actions(plan, 0))
         pending = await wait_for_manual(session)
         if previous_id is not None:
             with pytest.raises(ValueError):

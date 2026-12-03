@@ -47,13 +47,13 @@ async def test_changed_click_parameters_fail_without_sending_any_pointer_input(d
     session = executing([chosen])
     session.executor.wait_for_still = AsyncMock()
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.display.clicks == [] and session.display.mouse_moves == []
         assert session.llm.decide_next_action.await_count == 1
         record = session.loop.context.action_history[-1]
         assert record.action == chosen.action
         assert not record.success and record.error_message
-        await session._verify_phase()
+        await session.verification.run()
         assert session.loop.state == AgentState.RECOVERING
         assert session._pending_error.action is record.action
     finally:
@@ -75,7 +75,7 @@ async def test_changed_historical_coordinates_are_not_used_to_synthesize_a_zoom(
         else:
             recorded_params["y"] = "not-a-coordinate"
         assert previous.params == {"x": 200, "y": 180}
-        await session._execute_phase()
+        await session.execution.run()
         assert session.llm.decide_next_action.await_count == 1
         assert session.display.clicks == [{"button": 1, "x": 200, "y": 180}] * 2
         assert session.loop.context.action_history[-1].success
@@ -104,7 +104,7 @@ async def test_changed_precision_parameters_reach_recovery_without_dispatch(dama
         replies = [initial, refined]
     session = executing(replies)
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.loop.state == AgentState.RECOVERING
         assert session.loop.context.action_history == []
         assert (
@@ -144,7 +144,7 @@ async def test_legacy_overlay_signature_keeps_real_crop_geometry_and_input_coord
     session.display.capture_raw = lambda: raw
     session.executor.wait_for_still = AsyncMock()
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.display.clicks == [{"button": 1, "x": 170, "y": 150}]
         call = session.llm.decide_next_action.call_args
         frame = call.kwargs["screenshot"]
@@ -163,7 +163,7 @@ async def test_an_invalid_low_confidence_point_gets_a_fresh_center_crop_before_a
     params["x"] = None
     session = executing([initial, response(ActionType.MOUSE_MOVE, {"x": 20, "y": 20})])
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.display.clicks == []
         assert session.display.mouse_moves == [(210, 130)]
         assert session.llm.decide_next_action.await_count == 2
@@ -187,7 +187,7 @@ async def test_a_display_reported_task_limit_is_preserved_instead_of_retried_as_
     session.display.capture_raw = limited_capture
     try:
         with pytest.raises(TaskLimitError) as caught:
-            await session._execute_phase()
+            await session.execution.run()
         assert caught.value is limit
         assert session.llm.decide_next_action.await_count == 1
         assert session.display.clicks == session.display.mouse_moves == []

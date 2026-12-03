@@ -46,12 +46,12 @@ def replay_server(tmp_path, monkeypatch):
         session = TaskSession(llm=MockLLMProvider(), display=display, store=store, decision=None)
 
         async def finish():
-            await session._execute_recorded_action(
+            await session.execution.execute_recorded_action(
                 Action(ActionType.TYPE, {"text": "report"}), "入力する"
             )
             session.loop.context.state = AgentState.COMPLETED
 
-        session._execute_phase = finish
+        session.execution.run = finish
         made.append(session)
         return session
 
@@ -340,13 +340,13 @@ async def test_manual_handoff_replay_keeps_the_same_consent_request(replay_serve
         session.on_state_change(observe_handoff)
 
         async def manual():
-            await session._execute_recorded_action(
+            await session.execution.execute_recorded_action(
                 Action(ActionType.REQUEST_USER_INPUT, {"reason": "ログインしてください"}),
                 "手動入力を待つ",
             )
             session.loop.context.state = AgentState.COMPLETED
 
-        session._execute_phase = manual
+        session.execution.run = manual
         return session
 
     monkeypatch.setattr(backend_runtime, "create_session", create)

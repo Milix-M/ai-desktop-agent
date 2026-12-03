@@ -5,9 +5,7 @@ import os
 from contextlib import asynccontextmanager
 from functools import wraps
 
-from fastapi import (
-    HTTPException,
-)
+from fastapi import HTTPException
 
 from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import _drain_task

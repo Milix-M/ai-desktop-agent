@@ -179,11 +179,11 @@ async def test_decision_limit_is_shared_and_never_falls_back_to_llm(
         session.loop.action_executed()
         session.loop.wait_complete()
         if phase == "verify":
-            await session._verify_phase()
+            await session.verification.run()
         else:
             session.loop.verify_failed()
             session._pending_error = ErrorContext(action, "保存を確認できない", 0)
-            await session._recover_phase()
+            await session.recovery.run()
 
     session._run_task = run_phase
     assert not await session.run("文書を保存する")
@@ -233,7 +233,7 @@ async def test_pause_counts_toward_deadline_and_notifies_failure(tmp_path):
         await session._wait_if_paused()
         pytest.fail("expired task resumed")
 
-    session._execute_phase = paused
+    session.execution.run = paused
     assert not await session.run("保存を待つ")
     assert asyncio.current_task().cancelling() == 0
     display.request_stop.assert_called_once()
@@ -285,7 +285,7 @@ async def test_deadline_signals_and_drains_display_before_cleanup(
         async def recover(goal):
             session.loop.understanding_done()
             session.loop.plan_ready([Subtask(id="save", description="文書を保存する")])
-            await session._execute_recovery_actions(
+            await session.recovery.execute_recovery_actions(
                 RecoveryPlan(
                     RecoveryStrategy.ALTERNATIVE_APPROACH,
                     [decision.action, Action(ActionType.KEY_PRESS, {"key": "enter"})],
@@ -339,7 +339,9 @@ async def test_expired_deadline_is_checked_before_sends_or_gui_work():
     with pytest.raises(TaskLimitError):
         session._budget.begin_request()
     with pytest.raises(TaskLimitError):
-        await session._execute_recorded_action(Action(ActionType.TYPE, {"text": "report"}), "")
+        await session.execution.execute_recorded_action(
+            Action(ActionType.TYPE, {"text": "report"}), ""
+        )
     assert session._budget.requests == 0 and not session.display.text_inputs
     await session.aclose()
 

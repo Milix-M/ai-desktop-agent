@@ -54,13 +54,13 @@ class TestSubtaskVerification:
     @pytest.mark.asyncio
     async def test_verify_ok_advances(self):
         s = _session_with_complete(verify_model(verify_ok=True))
-        await s._verify_phase()
+        await s.verification.run()
         assert s.loop.state == AgentState.COMPLETED
 
     @pytest.mark.asyncio
     async def test_verify_ng_goes_recovering(self):
         s = _session_with_complete(verify_model(verify_ok=False))
-        await s._verify_phase()
+        await s.verification.run()
         assert s.loop.state == AgentState.RECOVERING
         assert s._pending_error is not None
         assert "期待結果" in s._pending_error.error_message
@@ -69,7 +69,7 @@ class TestSubtaskVerification:
     async def test_verify_ng_cap_fails(self):
         llm = verify_model(verify_ok=False)
         s = _session_with_complete(llm, Subtask(id="s1", description="d", max_retries=0))
-        await s._verify_phase()
+        await s.verification.run()
         assert s.loop.state == AgentState.FAILED
 
     @pytest.mark.asyncio
@@ -82,10 +82,10 @@ class TestSubtaskVerification:
         )
         s = _session_with_complete(llm, Subtask("s1", "d", expected_outcome="report saved"))
         try:
-            await s._verify_phase()
+            await s.verification.run()
             assert s.loop.state == AgentState.RECOVERING
             s.loop.recover_retry()
-            await s._execute_phase()
+            await s.execution.run()
             llm.decide_next_action.assert_awaited_once()
             error = llm.decide_next_action.call_args.kwargs["error_context"]
             assert error.retry_count == 1 and "report saved" in error.error_message

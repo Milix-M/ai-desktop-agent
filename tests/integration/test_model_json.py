@@ -96,7 +96,7 @@ async def test_invalid_model_json_cannot_write_to_the_actual_desktop(
         session.loop.plan_ready([Subtask("s1", "入力を確認する")])
         error = None
         try:
-            await session._execute_phase()
+            await session.execution.run()
         except ValueError as caught:
             error = caught
         assert desktop.exec_run(["test", "-e", proof]).exit_code != 0

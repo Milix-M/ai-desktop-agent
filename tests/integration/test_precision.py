@@ -175,7 +175,7 @@ async def test_precision_failure_does_not_move_the_real_pointer_and_safe_crop_co
                 while pointer() != (40, 40):
                     await asyncio.sleep(0.05)
         previous = list(session.loop.context.action_history)
-        await session._execute_phase()
+        await session.execution.run()
         after = pointer()
         (tmp_path / "pointer-state.json").write_text(
             json.dumps({"before": [40, 40], "after": after})
@@ -206,7 +206,7 @@ async def test_precision_failure_does_not_move_the_real_pointer_and_safe_crop_co
             assert after == (40, 40)
             assert session.loop.context.action_history == previous
             assert session.loop.state == AgentState.RECOVERING
-            await session._recover_phase()
+            await session.recovery.run()
             assert session.loop.state == AgentState.FAILED
             assert len(requests) == (4 if mode == "repeat-depth" else 3)
         for body in requests[1:2]:

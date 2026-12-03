@@ -95,7 +95,7 @@ async def test_unusable_sdk_responses_never_reach_the_desktop_or_multiply_provid
     session.loop.plan_ready([Subtask("s1", "保存する")])
     try:
         with pytest.raises(ValueError):
-            await session._execute_phase()
+            await session.execution.run()
         assert display.clicks == []
         assert display.key_presses == []
         assert display.text_inputs == []
@@ -130,7 +130,7 @@ async def test_a_valid_provider_retry_executes_only_the_new_unambiguous_action(
     session.loop.understanding_done()
     session.loop.plan_ready([Subtask("s1", "保存する")])
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert display.clicks == []
         assert display.text_inputs == ["report"]
         assert len(session.loop.context.action_history) == 1

@@ -42,7 +42,7 @@ async def test_zoom_click_reaches_the_target_in_the_original_image(nested):
         session.loop.start(Goal("select the red target"))
         session.loop.understanding_done()
         session.loop.plan_ready([subtask])
-        result = await session._handle_region_zoom(
+        result = await session.selection.handle_region_zoom(
             subtask, decision(ActionType.REGION_SELECT, x=100, y=80, width=200, height=180)
         )
         assert result is not None
@@ -65,7 +65,7 @@ async def test_zoom_depth_limit_does_not_dispatch_an_unresolved_region():
     llm.decide_next_action = AsyncMock(return_value=region)
     session = TaskSession(llm=llm, display=display)
     try:
-        assert await session._handle_region_zoom(Subtask("s1", "target"), region) is None
+        assert await session.selection.handle_region_zoom(Subtask("s1", "target"), region) is None
         assert llm.decide_next_action.await_count == 2
         assert not display.clicks
     finally:

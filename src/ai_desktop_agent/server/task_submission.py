@@ -5,9 +5,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import (
-    HTTPException,
-)
+from fastapi import HTTPException
 
 from ai_desktop_agent.server import backend_runtime, task_events, vm_access
 from ai_desktop_agent.server.api_models import CreateTaskRequest, TaskStatus
@@ -26,9 +24,7 @@ from ai_desktop_agent.server.submissions import (
     fingerprint,
     key_digest,
 )
-from ai_desktop_agent.server.vm_control import (
-    DockerUnavailableError,
-)
+from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.vm_pool import KIND_CONTAINER
 from ai_desktop_agent.vm.async_io import (
     run_display_call,

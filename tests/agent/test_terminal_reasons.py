@@ -19,8 +19,8 @@ from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
 from ai_desktop_agent.privacy import protect, unprotect
 from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server import backend_runtime
-from ai_desktop_agent.server import session as session_module
 from ai_desktop_agent.server.session import TaskSession
+from ai_desktop_agent.server.session_phases import action_policy
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 from tests.http import AuthenticatedClient
@@ -107,9 +107,9 @@ async def test_terminal_reason_survives_reloading_history_and_precedes_notificat
     if outcome == "replan-limit":
         session._replan_count = 3
     if outcome == "action-limit":
-        monkeypatch.setattr(session_module, "MAX_ACTIONS_PER_TASK", 0)
+        monkeypatch.setattr(action_policy, "MAX_ACTIONS_PER_TASK", 0)
     if outcome == "recovery-action-limit":
-        monkeypatch.setattr(session_module, "MAX_ACTIONS_PER_TASK", 1)
+        monkeypatch.setattr(action_policy, "MAX_ACTIONS_PER_TASK", 1)
     terminal, errors, completions = [], [], []
 
     def saved():
@@ -160,7 +160,7 @@ async def test_an_unhandled_active_state_is_not_persisted_as_a_running_failed_ta
     async def incomplete_cycle():
         session.loop.action_executed()  # A broken cycle returns in WAITING.
 
-    session._execute_phase = incomplete_cycle
+    session.execution.run = incomplete_cycle
     assert await session.run("inspect") is False
     record = session._store.load(session.id)
     assert record.state == "failed" and record.stop_reason == "invalid_state"
@@ -180,16 +180,16 @@ async def test_missing_subtask_fails_durably_before_any_desktop_or_model_action(
     session.loop.context.advance_subtask()
     try:
         if stage == "execute":
-            await session._execute_phase()
+            await session.execution.run()
         else:
             session.loop.record_action(Action(ActionType.SUBTASK_COMPLETE), True)
             session.loop.action_executed()
             session.loop.wait_complete()
             if stage == "verify":
-                await session._verify_phase()
+                await session.verification.run()
             else:
                 session.loop.verify_failed()
-                await session._recover_phase()
+                await session.recovery.run()
         record = session._store.load(session.id)
         assert record.state == "failed" and record.stop_reason == "invalid_state"
         model.decide_next_action.assert_not_awaited()

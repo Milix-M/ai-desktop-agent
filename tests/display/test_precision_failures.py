@@ -10,8 +10,8 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision, RecoveryPlan, RecoveryStrategy
 from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
-from ai_desktop_agent.server import session as session_module
 from ai_desktop_agent.server.session import TaskSession
+from ai_desktop_agent.server.session_phases import execution
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 
@@ -67,14 +67,14 @@ async def test_failed_precision_never_falls_back_to_an_unsafe_click_and_explains
     errors = []
     session.on_error(errors.append)
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.display.clicks == []
         assert session.loop.context.action_history == previous
         assert session.loop.state == AgentState.RECOVERING
         assert session._pending_error is not None
         assert session._pending_error.action == initial.action
         assert errors == [session._pending_error.error_message]
-        await session._recover_phase()
+        await session.recovery.run()
         assert session.loop.state == AgentState.FAILED
         assert session.llm.recover_from_error.await_count == 1
         assert session.llm.recover_from_error.call_args.args[0].action == initial.action
@@ -92,7 +92,7 @@ async def test_restart_chosen_after_zoom_uses_the_same_permission_and_audit_path
     session.allow_vm_restart = allowed
     client = Mock()
     monkeypatch.setattr("docker.from_env", Mock(return_value=client))
-    monkeypatch.setattr(session_module, "RESTART_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(execution, "RESTART_SETTLE_SECONDS", 0)
     perform = Mock()
 
     def restart_vm(pool, vm_id):
@@ -103,7 +103,7 @@ async def test_restart_chosen_after_zoom_uses_the_same_permission_and_audit_path
 
     monkeypatch.setattr("ai_desktop_agent.server.vm_pool.VmPool.restart_vm", restart_vm)
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.loop.state == AgentState.RECOVERING
         record = session.loop.context.action_history[-1]
         assert record.action == restart.action and record.success is allowed
@@ -120,7 +120,7 @@ async def test_zoomed_coordinates_are_clamped_to_the_visible_crop_before_inverse
     session, _ = executing("region", [decision(ActionType.LEFT_CLICK, x=relative, y=20)])
     session.executor.wait_for_still = AsyncMock()
     try:
-        await session._execute_phase()
+        await session.execution.run()
         assert session.display.clicks == [{"button": 1, "x": 100 if relative < 0 else 299, "y": 90}]
     finally:
         await session.aclose()
@@ -147,8 +147,8 @@ async def test_repeated_precision_failure_exhausts_recovery_without_spending_gui
     previous = list(session.loop.context.action_history)
     try:
         for _ in range(2):
-            await session._execute_phase()
-            await session._recover_phase()
+            await session.execution.run()
+            await session.recovery.run()
         assert session.loop.state == AgentState.FAILED
         assert session.display.clicks == [] and session.loop.context.action_history == previous
         assert session.llm.decide_next_action.await_count == 4
@@ -192,7 +192,7 @@ async def test_huge_region_request_is_bounded_before_float_conversion_or_image_a
     model = MockLLMProvider(decide_result=decision(ActionType.LEFT_CLICK, x=0, y=0))
     session = TaskSession(llm=model, display=display, decision=None)
     try:
-        result = await session._handle_region_zoom(
+        result = await session.selection.handle_region_zoom(
             Subtask("s", "target"),
             decision(
                 ActionType.REGION_SELECT,
@@ -221,7 +221,7 @@ async def test_zoom_drag_maps_both_endpoints_inside_the_visible_crop():
     )
     session = TaskSession(llm=model, display=display, decision=None)
     try:
-        result = await session._handle_region_zoom(Subtask("s", "target"), region())
+        result = await session.selection.handle_region_zoom(Subtask("s", "target"), region())
         assert await session.executor.execute(result.action)
         assert display.drags == [{"start": (100, 259), "end": (299, 80), "button": 1}]
     finally:
@@ -245,7 +245,7 @@ async def test_pausing_during_a_zoom_response_prevents_another_model_call_until_
 
     session.llm.decide_next_action = decide
     session.executor.wait_for_still = AsyncMock()
-    phase = asyncio.create_task(session._execute_phase())
+    phase = asyncio.create_task(session.execution.run())
     try:
         await asyncio.wait_for(first_returned.wait(), 1)
         await asyncio.sleep(0.05)

@@ -15,8 +15,8 @@ from ai_desktop_agent.agent.llm.types import (
     RecoveryStrategy,
 )
 from ai_desktop_agent.agent.state import Subtask
-from ai_desktop_agent.server import session as session_module
 from ai_desktop_agent.server.session import TaskSession
+from ai_desktop_agent.server.session_phases import action_policy
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 from tests.support.manual_input import wait_for_manual
@@ -124,7 +124,7 @@ async def test_failed_recovery_never_executes_the_remaining_input_plan(
         )
     )
     if outcome == "action-limit":
-        monkeypatch.setattr(session_module, "MAX_ACTIONS_PER_TASK", 1)
+        monkeypatch.setattr(action_policy, "MAX_ACTIONS_PER_TASK", 1)
     if outcome == "empty-replan":
         llm.decompose_task = AsyncMock(
             side_effect=[

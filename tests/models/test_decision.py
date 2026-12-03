@@ -293,7 +293,7 @@ class TestSessionVerifyIntegration:
         llm = _recording_llm()
         s = _complete_session(llm, decision=MockDecisionProvider())
         s.loop.context.action_history[-1].reasoning = "ツールバーが見える"
-        await s._verify_phase()
+        await s.verification.run()
         assert s.loop.state == AgentState.COMPLETED
         assert llm.verify_calls == 0
         assert s.decision_calls == 1
@@ -303,7 +303,7 @@ class TestSessionVerifyIntegration:
         llm = _recording_llm()
         s = _complete_session(llm, decision=MockDecisionProvider())
         s.loop.context.action_history[-1].reasoning = "真っ黒の画面だった"
-        await s._verify_phase()
+        await s.verification.run()
         assert s.loop.state == AgentState.RECOVERING
         assert llm.verify_calls == 0
 
@@ -317,7 +317,7 @@ class TestSessionVerifyIntegration:
             verify_result=VerificationResult(success=True, reasoning="ok", evidence="e")
         )
         s = _complete_session(llm, decision=_Boom())
-        await s._verify_phase()
+        await s.verification.run()
         assert s.loop.state == AgentState.COMPLETED
         assert llm.verify_calls == 1
         assert s.decision_escalations == 1
@@ -344,7 +344,7 @@ class TestSessionRecoverIntegration:
     async def test_decision_recovery_skips_llm(self):
         llm = _recording_llm()
         s = self._recover_session(llm, MockDecisionProvider())
-        await s._recover_phase()
+        await s.recovery.run()
         assert s.loop.state == AgentState.EXECUTING
         assert llm.recover_calls == 0
 
@@ -360,7 +360,7 @@ class TestSessionRecoverIntegration:
 
         llm = _recording_llm()
         s = self._recover_session(llm, _GiveUp())
-        await s._recover_phase()
+        await s.recovery.run()
         assert s.loop.state == AgentState.FAILED
         assert llm.recover_calls == 0
 
@@ -379,7 +379,7 @@ class TestSessionRecoverIntegration:
             )
         )
         s = self._recover_session(llm, _Boom())
-        await s._recover_phase()
+        await s.recovery.run()
         assert s.loop.state == AgentState.EXECUTING
         assert llm.recover_calls == 1
         wait = s.loop.context.action_history[-1]
@@ -449,7 +449,7 @@ class TestEvalHarness:
             llm = _recording_llm()
             s = _complete_session(llm, decision=MockDecisionProvider())
             s.loop.context.action_history[-1].reasoning = "ツールバーが見える"
-            await s._verify_phase()
+            await s.verification.run()
             rec = s.snapshot(success=True)
             assert rec.decision_calls == 1
             d = rec.to_dict()

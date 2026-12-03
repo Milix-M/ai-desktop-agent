@@ -112,7 +112,7 @@ async def test_each_phase_expires_with_readable_history_and_no_late_input(
             session.pause()
             await session._wait_if_paused()
 
-        session._execute_phase = pause
+        session.execution.run = pause
     if phase == "manual":
 
         async def resume_later(state, context):

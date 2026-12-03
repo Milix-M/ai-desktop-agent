@@ -46,7 +46,7 @@ async def session(session_retry_sleep):
 async def click_to_verify(session, kind):
     session._last_before_raw = session.display.capture_raw()
     action = Action(kind, {"x": 20, "y": 30})
-    assert await session._execute_recorded_action(action, "保存先を開く")
+    assert await session.execution.execute_recorded_action(action, "保存先を開く")
     session.loop.action_executed()
     session.loop.wait_complete()
     return action
@@ -57,13 +57,13 @@ async def test_unchanged_click_is_explained_to_recovery_without_falsifying_trans
     session, kind
 ):
     action = await click_to_verify(session, kind)
-    await session._verify_phase()
+    await session.verification.run()
     assert session.loop.state == AgentState.RECOVERING
     assert session.loop.context.action_history[-1].success is True
     assert session._pending_error is not None
     assert session._pending_error.action == action
     assert "画面変化" in session._pending_error.error_message
-    await session._recover_phase()
+    await session.recovery.run()
     session.llm.recover_from_error.assert_awaited_once()
     error = session.llm.recover_from_error.call_args.args[0]
     assert error.action == action and "画面変化" in error.error_message
@@ -76,8 +76,8 @@ async def test_repeated_visual_failures_exhaust_the_subtask_retry_budget(session
     session.loop.context.current_subtask.max_retries = 1
     for _ in range(2):
         await click_to_verify(session, ActionType.LEFT_CLICK)
-        await session._verify_phase()
-        await session._recover_phase()
+        await session.verification.run()
+        await session.recovery.run()
     assert session.loop.state == AgentState.FAILED
     assert session.llm.recover_from_error.await_count == 1
     assert session.display.key_presses == ["escape"]
@@ -95,7 +95,7 @@ async def test_visible_click_changes_continue_without_recovery(session, kind):
             image_bytes=pixels.getvalue(),
         )
     )
-    await session._verify_phase()
+    await session.verification.run()
     assert session.loop.state == AgentState.EXECUTING
     assert session._pending_error is None
     session.llm.recover_from_error.assert_not_awaited()
@@ -104,10 +104,10 @@ async def test_visible_click_changes_continue_without_recovery(session, kind):
 async def test_failed_effect_capture_reaches_recovery_with_the_current_action(session):
     action = await click_to_verify(session, ActionType.RIGHT_CLICK)
     session.display.capture_raw = Mock(side_effect=OSError("capture unavailable"))
-    await session._verify_phase()
+    await session.verification.run()
     assert session.loop.state == AgentState.RECOVERING
     assert session._pending_error.action == action
-    await session._recover_phase()
+    await session.recovery.run()
     session.llm.recover_from_error.assert_awaited_once()
     assert session.llm.recover_from_error.call_args.args[0].action == action
 
@@ -117,27 +117,27 @@ async def test_current_visual_failure_replaces_an_old_recovery_error(session):
     session._pending_error = ErrorContext(
         Action(ActionType.KEY_PRESS, {"key": "escape"}), "古い失敗", 2
     )
-    await session._verify_phase()
+    await session.verification.run()
     assert session._pending_error.action == action
     assert "古い失敗" not in session._pending_error.error_message
-    await session._recover_phase()
+    await session.recovery.run()
     assert session.loop.context.retry_counts == {"save:left_click": 1}
 
 
 async def test_backend_without_raw_capture_can_still_detect_unchanged_clicks(session):
     await click_to_verify(session, ActionType.LEFT_CLICK)
     session.display.capture_raw = None
-    await session._verify_phase()
+    await session.verification.run()
     assert session.loop.state == AgentState.RECOVERING
     assert session.display.screenshots_taken == 2
-    await session._recover_phase()
+    await session.recovery.run()
     session.llm.recover_from_error.assert_awaited_once()
 
 
 async def test_a_missing_comparison_frame_keeps_legacy_behavior_without_inventing_failure(session):
     await click_to_verify(session, ActionType.LEFT_CLICK)
     session._last_before_raw = None
-    await session._verify_phase()
+    await session.verification.run()
     assert session.loop.state == AgentState.EXECUTING
     assert session._pending_error is None
 
@@ -145,13 +145,13 @@ async def test_a_missing_comparison_frame_keeps_legacy_behavior_without_inventin
 async def test_a_mechanical_click_failure_preserves_its_error_and_skips_visual_capture(session):
     session.display.mouse_click = Mock(side_effect=OSError("click transport failed"))
     action = Action(ActionType.LEFT_CLICK, {"x": 20, "y": 30})
-    assert not await session._execute_recorded_action(action, "保存先を開く")
+    assert not await session.execution.execute_recorded_action(action, "保存先を開く")
     session.loop.action_executed()
     session.loop.wait_complete()
     session.display.capture_raw = Mock(
         side_effect=AssertionError("must not capture after failed click")
     )
-    await session._verify_phase()
+    await session.verification.run()
     assert session.loop.state == AgentState.RECOVERING
     assert session._pending_error.error_message == "click transport failed"
     assert not session.loop.context.action_history[-1].success
@@ -162,7 +162,7 @@ async def test_verification_without_an_action_does_not_capture_or_request_recove
     session.loop.action_executed()
     session.loop.wait_complete()
     session.display.capture_raw = Mock(side_effect=AssertionError("there was no click"))
-    await session._verify_phase()
+    await session.verification.run()
     assert session.loop.state == AgentState.EXECUTING
     session.display.capture_raw.assert_not_called()
     session.llm.recover_from_error.assert_not_awaited()

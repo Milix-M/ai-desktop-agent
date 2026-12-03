@@ -2,9 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import (
-    Query,
-)
+from fastapi import Query
 from pydantic import BaseModel, Field, StringConstraints
 
 from ai_desktop_agent.agent.output import TaskOutput

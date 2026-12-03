@@ -3,9 +3,7 @@
 import asyncio
 import inspect
 
-from fastapi import (
-    WebSocket,
-)
+from fastapi import WebSocket
 
 from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.api_models import TaskStatus
