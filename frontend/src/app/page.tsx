@@ -19,88 +19,12 @@ import AuthGate from "@/components/AuthGate";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useSidebarWidth } from "@/hooks/useSidebarWidth";
 import { ServerGeneration } from "@/lib/server-generation";
-import { pendingVmCreations } from "@/lib/vm-creation-retries";
 import { clearTaskSubmissions } from "@/lib/task-submission-retries";
-import { ApiError, createTask, controlTask, getCurrentTask, getTaskDetail, getTaskHistory, deleteTask, getVms, createVm, deleteVm, stopVm, startVm, getVncWsUrl } from "@/lib/api";
-import type { WsMessage, LogEntry, TaskStatus, TaskHistoryItem, TaskOutput, SubtaskInfo, VmInfo, ManualInputRequest, PendingSubmission } from "@/lib/types";
-
-let logIdCounter = 0;
-
-function timeStr(): string {
-  return new Date().toLocaleTimeString("ja-JP", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function epochStr(epochSec: number): string {
-  if (!epochSec) return "--:--";
-  return new Date(epochSec * 1000).toLocaleTimeString("ja-JP", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-const STATE_LABEL: Record<string, string> = {
-  completed: "完了",
-  failed: "失敗",
-  interrupted: "中断（サーバー再起動）",
-};
-
-interface VmView {
-  sessionId?: string | null;
-  revision?: number;
-  sessionOrder?: number;
-  retiredSessionOrder?: number;
-  workerStopped?: boolean;
-  state: string;
-  subtaskIndex: number;
-  subtaskCount: number;
-  subtasks: SubtaskInfo[];
-  logs: LogEntry[];
-  manualInput?: ManualInputRequest | null;
-}
-
-const EMPTY_VIEW: VmView = {
-  state: "idle",
-  subtaskIndex: 0,
-  subtaskCount: 0,
-  subtasks: [],
-  logs: [],
-};
-
-function isActiveState(state: string): boolean {
-  return ["understanding", "planning", "executing", "waiting", "verifying", "recovering",
-    "paused", "awaiting_user"].includes(state);
-}
-
-function isOlderView(current: VmView, patch: Partial<VmView>): boolean {
-  if (patch.sessionId === undefined) return false;
-  if (patch.sessionId === current.sessionId && current.workerStopped &&
-      patch.state && isActiveState(patch.state)) return true;
-  if (patch.sessionId !== current.sessionId) {
-    const order = patch.sessionOrder ?? 0;
-    const currentOrder = Math.max(current.sessionOrder ?? 0, current.retiredSessionOrder ?? 0);
-    if (order || currentOrder) return order <= currentOrder;
-  }
-  return Boolean(patch.sessionId && patch.sessionId === current.sessionId &&
-    patch.revision !== undefined && current.revision !== undefined &&
-    patch.revision < current.revision);
-}
-
-function snapshotView(task: TaskStatus): Omit<VmView, "logs"> {
-  return {
-    sessionId: task.session_id,
-    revision: task.revision,
-    sessionOrder: task.session_order,
-    state: !task.is_running && isActiveState(task.state) ? "idle" : task.state,
-    subtaskIndex: task.current_subtask_index,
-    subtaskCount: task.subtasks.length,
-    subtasks: task.subtasks,
-    manualInput: task.manual_input ?? null,
-    workerStopped: !task.is_running,
-  };
-}
+import { ApiError, createTask, controlTask, getCurrentTask, deleteTask, getVms, getVncWsUrl } from "@/lib/api";
+import type { WsMessage, LogEntry, VmInfo, PendingSubmission } from "@/lib/types";
+import { useVmOperations } from "@/hooks/useVmOperations";
+import { useTaskHistory, type WorkspaceSelection } from "@/hooks/useTaskHistory";
+import { EMPTY_VIEW, timeStr, nextLogId, snapshotView, isOlderView, isActiveState, reconcileSnapshot, type VmView } from "@/lib/workspace-view";
 
 export default function Home() {
   const draft = useRef("");
@@ -118,17 +42,11 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   const [vncConnected, setVncConnected] = useState(false);
   const [statusSynchronized, setStatusSynchronized] = useState(false);
   const [vmResolution, setVmResolution] = useState<string | undefined>();
-  const [history, setHistory] = useState<TaskHistoryItem[]>([]);
-  const [detailError, setDetailError] = useState<{ taskId: string; message: string } | null>(null);
-  const [selection, setSelection] = useState<{ vmId: string | null; taskId: string | null }>(() => ({
+  const [selection, setSelection] = useState<WorkspaceSelection>(() => ({
     vmId: submission.current?.vmId ?? null, taskId: null,
   }));
   const { vmId: selectedVmId, taskId: selectedTaskId } = selection;
-  const [historyView, setHistoryView] = useState<{
-    taskId: string; vmId: string | null; updatedAt: number; result?: TaskOutput[]; view: VmView;
-  } | null>(null);
   const [vms, setVms] = useState<VmInfo[]>([]);
-  const [creatingVm, setCreatingVm] = useState(false);
   const [vncReset, setVncReset] = useState(0);
   // VM単位の表示状態（ログ・ステータス・進捗はVM間で共有しない）
   const [vmViews, setVmViews] = useState<Record<string, VmView>>({});
@@ -136,10 +54,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   // WSハンドラから参照する選択中VM（stale closure回避）
   const selectedVmRef = useRef<string | null>(null);
   selectedVmRef.current = selectedVmId;
-  const selectionVersion = useRef(0);
   const restoreVersion = useRef(0);
-  const detailRequestId = useRef<string | null>(null);
-  const historyLoadVersion = useRef(0);
   const vmsLoadVersion = useRef(0);
   const loadingVms = useRef(false);
   const navigationVersion = useRef(submission.current ? 1 : 0);
@@ -147,12 +62,10 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   const latestSessionOrder = useRef(0);
   const generation = useRef(new ServerGeneration());
   const deletedTaskIds = useRef(new Set<string>());
-  const unconfirmedDeletion = useRef<string | null>(null);
   const mounted = useRef(true);
-  const creationController = useRef<AbortController | null>(null);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; creationController.current?.abort(); };
+    return () => { mounted.current = false; };
   }, []);
 
   const updateView = useCallback(
@@ -177,7 +90,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   const addLog = useCallback(
     (message: string, level: LogEntry["level"], vmId?: string | null, identity?: Partial<VmView>) => {
       const entry: LogEntry = {
-        id: logIdCounter++,
+        id: nextLogId(),
         time: timeStr(),
         message,
         level,
@@ -192,6 +105,11 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     []
   );
 
+  const {
+    history, setHistory, detailError, setDetailError, historyView, setHistoryView,
+    selectionVersion, detailRequestId, historyLoadVersion, unconfirmedDeletion,
+    showTaskDetail, forgetDeletedTask, refreshHistory,
+  } = useTaskHistory({ mounted, generation, selectedVmRef, deletedTaskIds, setSelection, setVmViews, addLog });
   const selectedVm = vms.find((v) => v.id === selectedVmId) ??
     (selectedVmId === null ? vms[0] ?? null : null);
   const liveView = vmViews[selectedVmId ?? "__none__"] ?? EMPTY_VIEW;
@@ -199,144 +117,6 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     (historyView.vmId === null || historyView.vmId === selectedVmId) ? historyView : null;
   const view = selectedHistory?.view ?? liveView;
   const { state, subtaskIndex, subtaskCount, subtasks, logs } = view;
-
-  const showTaskDetail = useCallback(
-    async (taskId: string, isCurrent: () => boolean = () => true) => {
-      if (!mounted.current) return;
-      const requestVersion = ++selectionVersion.current;
-      const serverVersion = generation.current.version;
-      detailRequestId.current = taskId;
-      const requestedVmId = selectedVmRef.current;
-      setDetailError(null);
-      const relevant = () => mounted.current && requestVersion === selectionVersion.current &&
-        serverVersion === generation.current.version &&
-        isCurrent();
-      try {
-        const detail = await getTaskDetail(taskId);
-        if (!relevant()) return;
-        const vmId = detail.vm_id ?? requestedVmId ?? selectedVmRef.current;
-        setSelection((prev) => ({ vmId: vmId ?? prev.vmId, taskId }));
-        const entries: LogEntry[] = [
-          {
-            id: logIdCounter++,
-            time: epochStr(detail.updated_at),
-            message: `タスク: ${detail.instruction || "(指示なし)"}（${
-              STATE_LABEL[detail.state] ?? detail.state
-            }）`,
-            level: "state",
-          },
-          {
-            id: logIdCounter++,
-            time: epochStr(detail.updated_at),
-            message:
-              `使用量: モデル${detail.execution_usage?.requests ?? detail.llm_calls ?? 0}回` +
-              `（入力${detail.execution_usage?.input_tokens ?? detail.prompt_tokens ?? 0}` +
-              `/出力${detail.execution_usage?.output_tokens ?? detail.completion_tokens ?? 0}トークン）` +
-              `・決定${detail.decision_calls ?? 0}件・退避${detail.decision_escalations ?? 0}件` +
-              (detail.execution_usage?.usage_complete === false ? "・使用量未確認" : "") +
-              (detail.execution_usage?.estimated_cost_usd != null
-                ? `・推定$${detail.execution_usage.estimated_cost_usd}` : ""),
-            level: "state",
-          },
-          ...(detail.error_message ? [{
-            id: logIdCounter++,
-            time: epochStr(detail.updated_at),
-            message: detail.error_message,
-            level: "error" as const,
-          }] : []),
-          ...detail.actions.flatMap((a) => {
-            const main = {
-              id: logIdCounter++,
-              time: epochStr(a.at),
-              message: `${a.action_type} ${a.description || ""}${
-                a.error_message ? ` [${a.error_message}]` : ""
-              }`,
-              level: (a.success ? "action" : "error") as LogEntry["level"],
-            };
-            if (a.reasoning) {
-              const short =
-                a.reasoning.length > 140
-                  ? a.reasoning.slice(0, 140) + "..."
-                  : a.reasoning;
-              return [
-                main,
-                {
-                  id: logIdCounter++,
-                  time: epochStr(a.at),
-                  message: `判断: ${short}`,
-                  level: "state" as LogEntry["level"],
-                },
-              ];
-            }
-            return [main];
-          }),
-        ];
-        setHistoryView({
-          taskId,
-          vmId,
-          updatedAt: detail.updated_at,
-          result: detail.result,
-          view: {
-            state: detail.state,
-            subtaskCount: detail.subtasks.length,
-            subtaskIndex: detail.current_subtask_index,
-            subtasks: detail.subtasks.map((s) => ({ id: s.id, description: s.description })),
-            logs: entries,
-          },
-        });
-      } catch (error) {
-        if (relevant()) {
-          setDetailError({ taskId,
-            message: `詳細を確認できません: ${error instanceof Error ? error.message : String(error)}` });
-          if (error instanceof ApiError && error.status === 404) {
-            detailRequestId.current = null;
-            setSelection((prev) => prev.taskId === taskId ? { ...prev, taskId: null } : prev);
-            setHistoryView((prev) => prev?.taskId === taskId ? null : prev);
-          }
-          addLog("タスク詳細の取得に失敗", "error", requestedVmId);
-        }
-      }
-    },
-    [addLog]
-  );
-
-  const forgetDeletedTask = useCallback((taskId: string) => {
-    deletedTaskIds.current.add(taskId);
-    if (detailRequestId.current === taskId) {
-      selectionVersion.current++;
-      detailRequestId.current = null;
-    }
-    setHistory((prev) => prev.filter((t) => t.id !== taskId));
-    setDetailError((prev) => prev?.taskId === taskId ? null : prev);
-    setSelection((prev) => prev.taskId === taskId ? { ...prev, taskId: null } : prev);
-    setHistoryView((current) => current?.taskId === taskId ? null : current);
-    setVmViews((prev) => Object.fromEntries(Object.entries(prev).map(([id, current]) => [id,
-      current.sessionId === taskId ? { ...EMPTY_VIEW, workerStopped: true,
-        sessionOrder: current.sessionOrder,
-        retiredSessionOrder: Math.max(current.sessionOrder ?? 0, current.retiredSessionOrder ?? 0),
-        logs: current.logs } : current,
-    ])));
-  }, []);
-
-  const refreshHistory = useCallback(async () => {
-    if (!mounted.current) return;
-    const requestVersion = ++historyLoadVersion.current;
-    const serverVersion = generation.current.version;
-    try {
-      const response = await getTaskHistory();
-      if (!mounted.current || requestVersion !== historyLoadVersion.current || serverVersion !== generation.current.version) return;
-      const items = response.filter(item => !deletedTaskIds.current.has(item.id));
-      // Keep the retry button when the server deleted the record but its reply was lost.
-      const retryId = unconfirmedDeletion.current;
-      setHistory(previous => {
-        if (!retryId || items.some(item => item.id === retryId)) return items;
-        const retryItem = previous.find(item => item.id === retryId);
-        return retryItem ? [...items, retryItem] : items;
-      });
-    } catch {
-      // 履歴なしでも継続
-    }
-  }, []);
 
   const refreshVms = useCallback(async () => {
     if (!mounted.current) return;
@@ -381,7 +161,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
       if (detailRequestId.current) void showTaskDetail(detailRequestId.current);
     }
     return result;
-  }, [refreshHistory, refreshVms, showTaskDetail]);
+  }, [detailRequestId, refreshHistory, refreshVms, selectionVersion, setDetailError, setHistory, setHistoryView, showTaskDetail, unconfirmedDeletion]);
 
   // 初回マウント時：現在の状態を復元（リロード対応）
   useEffect(() => {
@@ -429,26 +209,24 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
       if (generation.current.version === serverVersion) refreshHistory();
     })();
     return () => { disposed = true; clearInterval(vmTimer); };
-  }, [acceptServer, addLog, refreshHistory, showTaskDetail, refreshVms, updateView]);
+  }, [acceptServer, addLog, detailRequestId, refreshHistory, refreshVms, selectionVersion, showTaskDetail, updateView]);
 
-  useEffect(() => {
-    const pending = pendingVmCreations();
-    if (!pending.length) return;
-    const controller = new AbortController();
-    setCreatingVm(true);
-    void Promise.allSettled(pending.map(async (creation) => {
-      try {
-        const vm = await createVm(creation.name ?? undefined, creation.kind, controller.signal);
-        if (controller.signal.aborted) return;
-        addLog(`作成結果を確認: ${vm.name}`, "state", vm.id);
-        await refreshVms();
-      } catch (error) {
-        if (!controller.signal.aborted) addLog(`作成結果の確認: ${error instanceof Error ? error.message : String(error)}`, "error");
-      }
-    })).finally(() => { if (!controller.signal.aborted) setCreatingVm(false); });
-    return () => controller.abort();
-  }, [addLog, refreshVms]);
-
+  const beginCreation = useCallback(() => {
+    const navigation = ++navigationVersion.current;
+    const version = generation.current.version;
+    selectionVersion.current++;
+    return {
+      vmId: selectedVmRef.current,
+      select(vmId: string) {
+        if (navigation !== navigationVersion.current || version !== generation.current.version) return;
+        selectionVersion.current++;
+        detailRequestId.current = null;
+        setSelection({ vmId, taskId: null });
+      },
+    };
+  }, [detailRequestId, selectionVersion]);
+  const { creatingVm, handleCreateVm, handleDeleteVm, handleStartVm, handleStopVm } =
+    useVmOperations({ addLog, refreshVms, beginCreation });
   const handleWsMessage = useCallback(
     (data: WsMessage) => {
       const previousVersion = generation.current.version;
@@ -470,29 +248,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
           setStatusSynchronized(true);
           const restoreSelection = !initialSnapshotSeen.current && navigationVersion.current === 0;
           initialSnapshotSeen.current = true;
-          setVmViews((previous) => {
-            const present = new Map(tasks.map((task) => [task.vm_id, task]));
-            const next = { ...previous };
-            for (const [id, current] of Object.entries(previous)) {
-              const task = present.get(id);
-              const order = Math.max(current.sessionOrder ?? 0, current.retiredSessionOrder ?? 0);
-              const confirmed = data.through_session_order === undefined
-                ? !task : order <= data.through_session_order;
-              const removed = !task || (task.session_id !== current.sessionId &&
-                (task.session_order ?? 0) < (current.sessionOrder ?? 0));
-              if (confirmed && removed) {
-                // Show the surviving record while continuing to reject deleted-task events.
-                next[id] = task
-                  ? { ...EMPTY_VIEW, ...snapshotView(task), retiredSessionOrder: order }
-                  : { ...EMPTY_VIEW, logs: current.logs, sessionId: null, sessionOrder: order };
-              }
-              if (confirmed && task && task.session_id === current.sessionId && !task.is_running &&
-                  isActiveState(current.state)) next[id] = {
-                ...current, state: "idle", manualInput: null, workerStopped: true,
-              };
-            }
-            return next;
-          });
+          setVmViews(previous => reconcileSnapshot(previous, tasks, data.through_session_order));
           for (const task of tasks) {
             if (!task.vm_id) continue;
             updateView(task.vm_id, snapshotView(task));
@@ -571,7 +327,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
           break;
       }
     },
-    [acceptServer, addLog, forgetDeletedTask, refreshHistory, showTaskDetail, updateView]
+    [acceptServer, addLog, detailRequestId, forgetDeletedTask, refreshHistory, setHistoryView, showTaskDetail, unconfirmedDeletion, updateView]
   );
 
   const handleStatusDisconnect = useCallback(() => setStatusSynchronized(false), []);
@@ -604,7 +360,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     setSelection((prev) => ({ ...prev, taskId: null }));
     updateView(selectedVmId, { logs: [] });
     addLog(instruction, "action", selectedVmId);
-  }, [addLog, selectedVmId, updateView]);
+  }, [addLog, detailRequestId, selectedVmId, selectionVersion, updateView]);
 
   const handleSubmit = useCallback(
     async (instruction: string, allowVmRestart: boolean, requestId: string, workspace?: string) => {
@@ -684,64 +440,6 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     },
     [acceptServer, addLog, selectedVmId, liveView.sessionId, liveView.manualInput?.id, updateView]
   );
-
-  const handleCreateVm = useCallback(async (kind: "qemu" | "container" | "android", name?: string) => {
-    if (creationController.current) return;
-    const controller = new AbortController();
-    creationController.current = controller;
-    const navigation = ++navigationVersion.current;
-    const serverVersion = generation.current.version;
-    selectionVersion.current++;
-    const requestedVmId = selectedVmRef.current;
-    const kindLabel = kind === "container" ? "コンテナ" : kind === "android" ? "Android" : "VM";
-    setCreatingVm(true);
-    try {
-      const vm = await createVm(name || undefined, kind, controller.signal);
-      if (controller.signal.aborted) return;
-      addLog(`${kindLabel}作成開始: ${vm.name}`, "action", vm.id);
-      await refreshVms();
-      if (!controller.signal.aborted && navigation === navigationVersion.current && serverVersion === generation.current.version) {
-        selectionVersion.current++;
-        detailRequestId.current = null;
-        setSelection({ vmId: vm.id, taskId: null });
-      }
-    } catch (e: unknown) {
-      if (!controller.signal.aborted) addLog(`${kindLabel}作成失敗: ${e instanceof Error ? e.message : String(e)}`, "error", requestedVmId);
-    } finally {
-      creationController.current = null;
-      if (!controller.signal.aborted) setCreatingVm(false);
-    }
-  }, [addLog, refreshVms]);
-
-  const handleDeleteVm = useCallback(async (vmId: string) => {
-    try {
-      await deleteVm(vmId);
-      addLog(`削除: ${vmId}`, "state", vmId);
-      await refreshVms();
-    } catch (e: unknown) {
-      addLog(`削除失敗: ${e instanceof Error ? e.message : String(e)}`, "error", vmId);
-    }
-  }, [addLog, refreshVms]);
-
-  const handleStopVm = useCallback(async (vmId: string) => {
-    try {
-      await stopVm(vmId);
-      addLog(`停止: ${vmId}（実行中タスクは停止）`, "state", vmId);
-      await refreshVms();
-    } catch (e: unknown) {
-      addLog(`停止失敗: ${e instanceof Error ? e.message : String(e)}`, "error", vmId);
-    }
-  }, [addLog, refreshVms]);
-
-  const handleStartVm = useCallback(async (vmId: string) => {
-    try {
-      await startVm(vmId);
-      addLog(`起動: ${vmId}`, "state", vmId);
-      await refreshVms();
-    } catch (e: unknown) {
-      addLog(`起動失敗: ${e instanceof Error ? e.message : String(e)}`, "error", vmId);
-    }
-  }, [addLog, refreshVms]);
 
   const vncUrl = getVncWsUrl(selectedVm?.id);
 
