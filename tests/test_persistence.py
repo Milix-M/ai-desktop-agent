@@ -15,7 +15,12 @@ from ai_desktop_agent.server import persistence
 from ai_desktop_agent.server.persistence import StorageError, atomic_json
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskRecord, TaskStore
-from ai_desktop_agent.server.vm_pool import LABEL_PROJECT, VmPool
+from ai_desktop_agent.server.vm_pool import (
+    LABEL_PROJECT,
+    LABEL_VM_ID,
+    DockerUnavailableError,
+    VmPool,
+)
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 from tests.http import AuthenticatedClient as AsyncClient
 from tests.test_vm_pool import _FakeContainer, _FakeDocker
@@ -169,28 +174,28 @@ def test_interrupted_tasks_older_than_one_thousand_records_are_not_left_running(
 def test_create_failure_rolls_back_its_containers_and_preserves_other_projects(
     tmp_path, monkeypatch
 ):
-    from ai_desktop_agent.server import vm_pool
-
     monkeypatch.setenv("DESKTOP_IMAGE_REF", "desktop:test")
     docker = _FakeDocker()
-    outsider = _FakeContainer("other", labels={LABEL_PROJECT: "other"})
+    vm_id = "desk-" + "a" * 24
+    outsider = _FakeContainer("other", labels={LABEL_PROJECT: "other", LABEL_VM_ID: vm_id})
     docker.containers.items.append(outsider)
     pool = VmPool(
         client=docker, state_file=tmp_path / "vms.json", overlays_dir=str(tmp_path / "disks")
     )
-    original = vm_pool.atomic_json
-    calls = 0
+    initial_networks = set(docker.networks.items)
+    run = docker.containers.run
 
-    def fail_final_save(path, value):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise StorageError("disk full")
-        original(path, value)
+    def lose_start_response(image, **kwargs):
+        run(image, **kwargs)
+        raise TimeoutError("Docker start response was lost")
 
-    monkeypatch.setattr(vm_pool, "atomic_json", fail_final_save)
-    with pytest.raises(StorageError):
-        pool.create_vm(kind="container")
-    assert all(c.removed for c in docker.containers.items if c is not outsider)
+    monkeypatch.setattr(docker.containers, "run", lose_start_response)
+    with pytest.raises(DockerUnavailableError) as error:
+        pool.create_vm(kind="container", vm_id=vm_id)
+    assert isinstance(error.value.__cause__, TimeoutError)
+    created = docker.containers.get(f"ai-desktop-agent-{vm_id}")
+    assert created.removed
     assert not outsider.removed
+    assert set(docker.networks.items) == initial_networks
+    assert not docker.volumes.items
     assert json.loads((tmp_path / "vms.json").read_text()) == {}
