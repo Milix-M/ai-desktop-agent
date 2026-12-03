@@ -428,4 +428,3 @@ test.each([false, true])("the first snapshot chooses the latest task independent
   fireEvent.click(screen.getByRole("button", { name: "停止" }));
   await waitFor(() => expect(controlTask).toHaveBeenCalledExactlyOnceWith("stop", "second", "latest", undefined));
 });
-

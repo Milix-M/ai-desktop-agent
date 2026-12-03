@@ -243,4 +243,3 @@ test("a failed control refresh is visible without pretending that the task has s
   expect(screen.getByRole("textbox", { name: "指示" })).toBeDisabled();
   expect(controlTask).toHaveBeenCalledExactlyOnceWith("stop", "desktop", "running", undefined);
 });
-

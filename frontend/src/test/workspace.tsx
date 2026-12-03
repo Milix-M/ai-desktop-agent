@@ -51,4 +51,3 @@ export function detail(id: string): TaskDetail {
     action_count: 0, success_count: 0, failure_count: 0, subtasks: [], actions: [],
     current_subtask_index: 0, updated_at: 0, created_at: 0, goal: {} };
 }
-

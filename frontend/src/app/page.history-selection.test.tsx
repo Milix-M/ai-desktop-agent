@@ -273,4 +273,3 @@ test.each([undefined, 4])("deleting the running task releases its controls befor
   expect(screen.getByRole("button", { name: "停止" })).toBeDisabled();
   expect(screen.getByRole("textbox", { name: "指示" })).toBeEnabled();
 });
-
