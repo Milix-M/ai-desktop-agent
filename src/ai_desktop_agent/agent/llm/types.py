@@ -88,7 +88,11 @@ class ActionDecision:
 
     gui_evidence: str = ""  # 完了判定時に実行器が提供する読み戻し記録
 
+    original_request: str = ""
+    prior_frames: tuple[bytes, ...] = dataclasses.field(default=(), repr=False)
+
     def __post_init__(self) -> None:
+        validate_text(self.original_request, "original_request")
         validate_text(self.gui_evidence, "gui_evidence")
         if not isinstance(self.action, Action):
             raise ValueError("actionはActionで指定してください")
@@ -120,10 +124,11 @@ class VerificationResult:
     success: bool
     reasoning: str
     evidence: str
+    exhausted: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.success) is not bool:
-            raise ValueError("successは真偽値で指定してください")
+        if type(self.success) is not bool or type(self.exhausted) is not bool:
+            raise ValueError("successとexhaustedは真偽値で指定してください")
         validate_text(self.reasoning, "reasoning")
         validate_text(self.evidence, "evidence")
 

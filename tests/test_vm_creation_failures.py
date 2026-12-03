@@ -500,3 +500,25 @@ async def test_shutdown_save_failure_leaves_unstarted_work_recoverable(managed, 
         assert len(client.containers.runs) == 2
     finally:
         await recovered.close()
+
+
+@pytest.mark.parametrize("error", [OSError("owner stream unavailable"), KeyboardInterrupt()])
+def test_owner_stream_construction_failure_releases_the_descriptor(tmp_path, monkeypatch, error):
+    import os
+
+    store = CreationStore(tmp_path / "requests")
+    descriptors = []
+
+    def fail(descriptor, *args, **kwargs):
+        descriptors.append(descriptor)
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fdopen", fail)
+        with pytest.raises(StorageError if isinstance(error, OSError) else KeyboardInterrupt):
+            store.acquire_owner()
+
+    [descriptor] = descriptors
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+    store.acquire_owner().close()

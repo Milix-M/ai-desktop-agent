@@ -4,6 +4,7 @@
 状態遷移は loop.py の AgentLoop が管理する。
 """
 
+import copy
 import math
 import time
 from dataclasses import dataclass, field
@@ -197,6 +198,8 @@ class ActionRecord:
     reasoning: str = ""
     confidence: float = 1.0
     at: float = field(default_factory=time.time)
+    subtask_description: str | None = None
+    expected_outcome: str | None = None
 
 
 @dataclass
@@ -247,14 +250,17 @@ class AgentContext:
         confidence: float = 1.0,
     ) -> None:
         """アクションの実行結果を履歴に記録する。"""
+        subtask = self.current_subtask
         self.action_history.append(
             ActionRecord(
-                action=action,
+                action=copy.deepcopy(action),
                 success=success,
                 error_message=error,
                 duration_ms=duration_ms,
                 reasoning=reasoning,
                 confidence=confidence,
+                subtask_description=subtask.description if subtask is not None else None,
+                expected_outcome=subtask.expected_outcome if subtask is not None else None,
             )
         )
 

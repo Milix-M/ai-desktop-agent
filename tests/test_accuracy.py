@@ -141,3 +141,54 @@ async def test_navigation_stops_and_records_the_failed_key(tmp_path):
     await session._execute_phase()
     assert display.key_press.call_count == 2
     assert [r.success for r in session.loop.context.action_history] == [True, False]
+
+
+def test_return_to_list_is_not_an_immediate_repeat():
+    from ai_desktop_agent.agent.llm.mock import MockLLMProvider
+    from ai_desktop_agent.server.session import TaskSession
+    from ai_desktop_agent.vm.fake import FakeDisplayBackend
+
+    session = TaskSession(llm=MockLLMProvider(), display=FakeDisplayBackend())
+    open_row = Action(ActionType.LEFT_CLICK, {"x": 104, "y": 61})
+    session.loop.record_action(open_row, True)
+    session.loop.record_action(Action(ActionType.WAIT, {"seconds": 2}), True)
+    assert session._is_repeat_click(open_row)
+    session.loop.record_action(Action(ActionType.KEY_PRESS, {"key": "escape"}), True)
+    assert not session._is_repeat_click(open_row)
+
+
+async def test_return_without_progress_is_reported_to_model(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from ai_desktop_agent.agent.llm.mock import MockLLMProvider
+    from ai_desktop_agent.server.session import TaskSession
+    from ai_desktop_agent.server.store import TaskStore
+    from ai_desktop_agent.vm.fake import FakeDisplayBackend
+
+    display = FakeDisplayBackend()
+    session = TaskSession(llm=MockLLMProvider(), display=display, store=TaskStore(tmp_path))
+    session.loop.start(Goal("Review rows"))
+    session.loop.understanding_done()
+    session.loop.plan_ready([Subtask("review", "Review pending rows")])
+    open_row = Action(ActionType.LEFT_CLICK, {"x": 30, "y": 40})
+    back = Action(ActionType.KEY_PRESS, {"key": "escape"})
+    wait = Action(ActionType.WAIT, {"seconds": 0.1})
+    first, detail = _real_ss(150, 180), _real_ss(200, 180)
+    session._capture_screenshot = AsyncMock(
+        side_effect=[first.with_overlay(0, 0), detail, first.with_overlay(45, 50)]
+    )
+    session._decide_action = AsyncMock(
+        side_effect=[
+            ActionDecision(action, "observe", 1.0, "test") for action in (open_row, back, wait)
+        ]
+    )
+    session.executor.wait_for_still = AsyncMock(return_value=detail)
+    try:
+        for _ in range(3):
+            await session._execute_phase()
+            await session._verify_phase()
+        error = session._decide_action.await_args_list[-1].args[2]
+        assert error.action == open_row
+        assert "同じ表示に戻りました" in error.error_message
+    finally:
+        await session.aclose()

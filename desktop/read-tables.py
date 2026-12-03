@@ -95,10 +95,10 @@ def tables(pid, xid):
                             chars += len(value)
                         else:
                             clipped = True
-                if role != "table":
+                if role != "table" or len(result) >= 8:
                     continue
                 rows, cols = node.get_n_rows(), node.get_n_columns()
-                if not (1 < rows <= 256 and 0 < cols <= 32 and rows * cols <= 2048):
+                if not (1 <= rows <= 256 and 0 < cols <= 32 and rows * cols <= 2048):
                     continue
                 data = []
                 has_headers = False
@@ -121,8 +121,6 @@ def tables(pid, xid):
                 if not has_headers:
                     data.insert(0, [f"c{i + 1}" for i in range(cols)])
                 result.append(data)
-                if len(result) >= 8:
-                    break
             document = documents[0]
             if active_window() != xid or not document.get_state_set().contains(
                 Atspi.StateType.SHOWING

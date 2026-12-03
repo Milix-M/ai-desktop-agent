@@ -7,7 +7,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server import websocket_io
-from ai_desktop_agent.server.store import TaskStore
+from ai_desktop_agent.server.store import TaskRecord, TaskStore
 
 
 class Viewer:
@@ -69,6 +69,32 @@ def assert_no_registrations():
     assert not server._ws_action_cbs
     assert not server._ws_error_cbs
     assert not server._ws_complete_cbs
+    assert not server._ws_deleted_cbs
+
+
+async def test_connected_viewers_observe_deletion_even_for_an_older_history_record(store):
+    history = server.get_store()
+    for order, task_id in enumerate(("old", "current"), start=1):
+        history.save(
+            TaskRecord(task_id, "保存する", "completed", vm_id="desktop", session_order=order)
+        )
+    viewers = [Viewer(), Viewer()]
+    async with create_task_group() as group:
+        for viewer in viewers:
+            group.start_soon(server.websocket_endpoint, viewer)
+        async with asyncio.timeout(2):
+            for viewer in viewers:
+                initial = await viewer.sent.get()
+                assert [task["session_id"] for task in initial["tasks"]] == ["current"]
+            await server.delete_task("old")
+            for viewer in viewers:
+                assert await viewer.sent.get() == {
+                    "type": "task_deleted",
+                    "session_id": "old",
+                    "server_id": initial["server_id"],
+                }
+                await viewer.incoming.put({"type": "websocket.disconnect"})
+    assert_no_registrations()
 
 
 @pytest.mark.parametrize("fault", ["write-error", "write-timeout", "queue-overload"])

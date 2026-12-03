@@ -131,7 +131,7 @@ async def test_invalid_http_json_cannot_hide_request_usage_or_retry_without_a_bo
             "drag",
             {"start_x": -20, "start_y": 500, "end_x": 500, "end_y": -20},
             (32, 24),
-            {"start_x": 0, "start_y": 23, "end_x": 31, "end_y": 0},
+            None,
         ),
         (
             "region_select",
@@ -145,7 +145,7 @@ async def test_invalid_http_json_cannot_hide_request_usage_or_retry_without_a_bo
             (8, 12),
             {"x": 0, "y": 0, "width": 8, "height": 12},
         ),
-        ("left_click", {"x": 500, "y": -20}, (32, 24), {"x": 31, "y": 0}),
+        ("left_click", {"x": 500, "y": -20}, (32, 24), None),
         ("subtask_complete", {}, (32, 24), {}),
     ],
 )
@@ -160,6 +160,13 @@ async def test_model_coordinates_are_normalized_only_after_action_validation(
 
     provider = await llm_with_transport(handle)
     try:
+        if expected is None:
+            with pytest.raises(ModelResponseError, match="画像の外"):
+                await provider.decide_next_action(
+                    Goal("inspect"), Subtask("s1", "inspect"), [], screenshot(size)
+                )
+            assert len(sent) == provider.call_count == 2
+            return
         result = await provider.decide_next_action(
             Goal("inspect"), Subtask("s1", "inspect"), [], screenshot(size)
         )

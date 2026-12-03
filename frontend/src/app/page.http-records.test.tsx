@@ -60,6 +60,41 @@ async function openSavedTask() {
   fireEvent.change(screen.getByRole("textbox", { name: "指示" }), { target: { value: "編集中の指示を残す" } });
 }
 
+test.each(["complete", "snapshot"] as const)("an open task report receives the final saved detail after %s", async kind => {
+  await openSavedTask();
+  secondDetail = { ...other, state: "executing", success: null };
+  await act(async () => { fireEvent.click(screen.getByTitle(other.instruction)); });
+  expect(screen.getByText(`タスク: ${other.instruction}（executing）`)).toBeVisible();
+  secondDetail = { ...other, result: [{ summary: "集計が完了しました", data: { count: 2 } }] };
+  await act(async () => { ws.message?.(kind === "complete"
+    ? { type: "complete", server_id: "server", session_id: other.id, vm_id: vm.id, success: true }
+    : { type: "snapshot", server_id: "server", tasks: [] }); });
+  expect(screen.getByText(`タスク: ${other.instruction}（完了）`)).toBeVisible();
+  expect(screen.getByText("集計が完了しました")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "指示" })).toHaveValue("編集中の指示を残す");
+});
+
+test("another tab deleting the selected report clears it and ignores stale list data", async () => {
+  await openSavedTask();
+  await act(async () => { ws.message?.({ type: "task_deleted", session_id: saved.id, server_id: "server" }); });
+  await act(async () => { ws.message?.({ type: "snapshot", server_id: "server", tasks: [] }); });
+  expect(screen.queryByTitle(saved.instruction)).not.toBeInTheDocument();
+  expect(screen.queryByText(`タスク: ${saved.instruction}（完了）`)).not.toBeInTheDocument();
+  expect(screen.getByTitle(other.instruction)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "指示" })).toHaveValue("編集中の指示を残す");
+});
+
+test("a deleted report's late detail response cannot replace a different open report", async () => {
+  await openSavedTask();
+  let finish!: (value: unknown) => void;
+  secondRequest = new Promise(resolve => { finish = resolve; });
+  await act(async () => { fireEvent.click(screen.getByTitle(other.instruction)); });
+  await act(async () => { ws.message?.({ type: "task_deleted", session_id: other.id, server_id: "server" }); });
+  await act(async () => finish(other));
+  expect(screen.getByText(`タスク: ${saved.instruction}（完了）`)).toBeVisible();
+  expect(screen.queryByTitle(other.instruction)).not.toBeInTheDocument();
+});
+
 test("a transport subscriber locking the workspace during server refresh cannot request another detail", async () => {
   await openSavedTask();
   const fetch = vi.mocked(globalThis.fetch);

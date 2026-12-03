@@ -80,10 +80,11 @@ from ai_desktop_agent.server.vm_creations import (
     VmCreationService,
 )
 from ai_desktop_agent.server.vm_locks import AsyncKeyedLocks
-from ai_desktop_agent.server.vm_pool import KIND_CONTAINER, VmPool
+from ai_desktop_agent.server.vm_pool import KIND_ANDROID, KIND_CONTAINER, VmInfo, VmPool
 from ai_desktop_agent.server.webhook import TaskWebhook, open_task_webhook
 from ai_desktop_agent.server.websocket_io import close_websocket
 from ai_desktop_agent.server.workspaces import IDENTIFIER_PATTERN
+from ai_desktop_agent.vm.adb_display import AdbDisplay
 from ai_desktop_agent.vm.async_io import (
     VmCreationBusyError,
     run_display_call,
@@ -332,6 +333,10 @@ async def vnc_stream(ws: WebSocket, vm_id: str):
         await ws.close(1008)
         return
 
+    if vm.id == ADB_DEVICE_ID:
+        await ws.close(1008)
+        return
+
     def input_authority():
         for session in _sessions.values():
             if (
@@ -392,6 +397,7 @@ _ws_state_cbs: list[Callable] = []
 _ws_action_cbs: list[Callable] = []
 _ws_error_cbs: list[Callable] = []
 _ws_complete_cbs: list[Callable] = []
+_ws_deleted_cbs: set[Callable[[str], None]] = set()
 
 
 class CreateTaskRequest(BaseModel):
@@ -847,6 +853,21 @@ def _check_task_replacement(sessions):
         )
 
 
+ADB_DEVICE_ID = "and-adb"
+
+
+def _attached_device():
+    if os.environ.get("ANDROID_ADB_SERIAL"):
+        return VmInfo(
+            id=ADB_DEVICE_ID,
+            name="Android (ADB)",
+            status="running",
+            managed=False,
+            kind=KIND_ANDROID,
+        )
+    return None
+
+
 def _default_vm_id() -> str:
     vm = get_pool().default_vm()
     if vm is None:
@@ -869,6 +890,8 @@ def _resolve_vm(vm_id: str | None, *, require_ready: bool = True):
 def _resolve_named_vm(pool, vm_id: str, *, require_ready: bool):
     from fastapi import HTTPException
 
+    if vm_id == ADB_DEVICE_ID and (device := _attached_device()):
+        return device
     vm = pool.get_vm(vm_id)
     if vm is None:
         raise HTTPException(status_code=404, detail=f"vm not found: {vm_id}")
@@ -889,15 +912,21 @@ def _resolve_named_vm(pool, vm_id: str, *, require_ready: bool):
 
 
 def _connect_vm_display(vm):
-    """環境へのVNC接続を作る（Android-x86もQEMU/VNCのため同一）。"""
+    """対象環境に設定された画面操作バックエンドに接続する。"""
     from fastapi import HTTPException
 
+    transport = "VNC"
     try:
+        if vm.id == ADB_DEVICE_ID and (serial := os.environ.get("ANDROID_ADB_SERIAL")):
+            transport = "ADB"
+            device = AdbDisplay(serial)
+            device.connect()
+            return device
         display = VNCClient()
         display.connect(vm.vnc_host or "vm", 5900)
         return display
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"環境へのVNC接続に失敗: {e}") from e
+        raise HTTPException(status_code=502, detail=f"{transport}接続に失敗: {e}") from e
 
 
 @app.get("/vms", response_model=list[VmInfoModel])
@@ -908,9 +937,12 @@ async def list_vms() -> list[VmInfoModel]:
     try:
         await run_vm_call(get_pool().isolate_environments)
         enabled = os.environ.get("CUA_DRIVER_ENABLED", "").lower() == "true"
+        environments = await run_vm_call(get_pool().list_vms)
+        if device := _attached_device():
+            environments = [*environments, device]
         return [
             VmInfoModel(**v.to_dict(), workspace_tools=enabled and v.kind == KIND_CONTAINER)
-            for v in await run_vm_call(get_pool().list_vms)
+            for v in environments
         ]
     except DockerUnavailableError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
@@ -1208,6 +1240,8 @@ async def delete_task(task_id: str) -> dict[str, str]:
         # run_display_call drains the worker even when the HTTP request is cancelled.
         if deleted:
             _remember_snapshot_change(task_id, None)
+            for notify in _ws_deleted_cbs:
+                notify(task_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="task not found")
     return {"status": "deleted"}
@@ -1451,6 +1485,11 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     _ws_error_cbs.append(on_error)
     _ws_complete_cbs.append(on_complete)
 
+    def on_deleted(task_id: str) -> None:
+        enqueue({"type": "task_deleted", "session_id": task_id})
+
+    _ws_deleted_cbs.add(on_deleted)
+
     # 現在アクティブなセッションにも登録
     if _active_session:
         _forward_registrations(_active_session)
@@ -1490,6 +1529,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 _ws_error_cbs.remove(on_error)
             with contextlib.suppress(ValueError):
                 _ws_complete_cbs.remove(on_complete)
+            _ws_deleted_cbs.discard(on_deleted)
             await asyncio.gather(*pumps, return_exceptions=True)
             await close_websocket(ws, code=close_code)
 

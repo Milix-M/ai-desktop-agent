@@ -47,6 +47,7 @@ from ai_desktop_agent.agent.loop import AgentLoop
 from ai_desktop_agent.agent.output import TaskOutput, parse_task_output
 from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
 from ai_desktop_agent.privacy import redact, redact_data
+from ai_desktop_agent.server.navigation_guard import NavigationGuard, is_back, swipe_direction
 from ai_desktop_agent.server.persistence import StorageError
 from ai_desktop_agent.server.store import StoredAction, TaskRecord, TaskStore
 from ai_desktop_agent.server.submissions import SubmissionClaim
@@ -232,12 +233,17 @@ class TaskSession:
         # サブタスクごとの空完了却下回数
         self._empty_complete_refusals: dict[str, int] = {}
         # サブタスクごとの検証失敗回数
+        self._evidence_scope: Subtask | None = None
+        self._evidence_frames: dict[str, bytes] = {}
         self._verify_failures: dict[str, int] = {}
         # 回復・再決定に引き継ぐエラー情報
         self._previous_table_scroll = None
         self._pending_error: ErrorContext | None = None
         # 前ターンの画面ハッシュ（無変化検出用）
         self._prev_turn_hash: str | None = None
+        # Only hashes and indices into the existing history are retained.
+        self._navigation_guard = NavigationGuard()
+        self._visited_clicks: dict[tuple[str, str], int] = {}
         # 連続する決定取得の失敗回数（空応答ストーム時の早期打切り用）
         self._consec_empty_decides: int = 0
         self._replan_count = 0
@@ -504,6 +510,7 @@ class TaskSession:
 
     async def _close_resources(self) -> None:
         self._resources_closed = True
+        self._evidence_frames.clear()
         with self._lifecycle_lock:
             changed = self._display_change
         if changed is not None:
@@ -586,6 +593,8 @@ class TaskSession:
                     at=r.at,
                     reasoning=r.reasoning,
                     confidence=r.confidence,
+                    subtask_description=r.subtask_description,
+                    expected_outcome=r.expected_outcome,
                 )
                 for r in ctx.action_history
             ],
@@ -672,6 +681,18 @@ class TaskSession:
 
         # 現在の画面を取得（オーバーレイ付き）
         screenshot = await self._capture_screenshot()
+        frame_hash = _image_hash(screenshot.content_bytes)
+        if self._evidence_scope is not subtask:
+            self._evidence_scope = subtask
+            self._evidence_frames.clear()
+        # Keep only images already exposed to the actor, scoped to this subtask.
+        self._evidence_frames.pop(frame_hash, None)
+        self._evidence_frames[frame_hash] = screenshot.image_bytes
+        while (
+            len(self._evidence_frames) > 12
+            or sum(map(len, self._evidence_frames.values())) > 12_000_000
+        ):
+            del self._evidence_frames[next(iter(self._evidence_frames))]
         screen_unchanged = self._is_screen_unchanged(screenshot)
 
         # LLM に判断させる（手抜き完了は最大2回まで却下して再問い合わせ）。
@@ -689,8 +710,36 @@ class TaskSession:
                 ),
                 retry_count=0,
             )
+        visit_key = (subtask.id, frame_hash)
+        last_click = self._visited_clicks.get(visit_key)
+        if error_ctx is None and last_click is not None and frame_hash != self._prev_turn_hash:
+            error_ctx = ErrorContext(
+                action=self.loop.context.action_history[last_click].action,
+                error_message=(
+                    "途中で別の画面を経て、以前クリックした画面と同じ表示に戻りました。"
+                    "対象の完了条件や件数を確認し、変化を確認できなければ"
+                    "同じ手順を繰り返す前に別の方法を検討してください。"
+                ),
+                retry_count=0,
+            )
+        guard = self._navigation_guard
+        navigation_hint = guard.observe(subtask.id, screenshot)
+        if navigation_hint:
+            error_ctx = ErrorContext(
+                action=self.loop.context.action_history[-1].action,
+                error_message=" ".join(
+                    filter(
+                        None,
+                        [
+                            error_ctx.error_message if error_ctx else "",
+                            navigation_hint,
+                        ],
+                    )
+                ),
+                retry_count=len(guard.attempts),
+            )
         decision = await self._decide_action(subtask, screenshot, error_ctx)
-        self._prev_turn_hash = _image_hash(screenshot.image_bytes)
+        self._prev_turn_hash = frame_hash
         for _ in range(MAX_EMPTY_COMPLETE_REFUSALS):
             if not self._is_empty_complete(decision):
                 break
@@ -724,6 +773,7 @@ class TaskSession:
         if (
             decision.action.action_type == ActionType.REGION_SELECT
             or low_confidence
+            or guard.needs_zoom(decision.action)
             or self._is_repeat_click(decision.action)
         ):
             if self.executor.cua is not None:
@@ -761,6 +811,25 @@ class TaskSession:
             await self._execute_vm_restart(decision)
             return
 
+        if guard.blocks(decision.action):
+            logger.info(
+                "進展のない操作を送信前に却下: %s (%s)",
+                decision.action.action_type.value,
+                navigation_hint,
+            )
+            guard.rejections += 1
+            if guard.rejections >= 2:
+                await self._fail(
+                    "navigation_stalled", navigation_hint + " 別の操作を特定できませんでした。"
+                )
+                return
+            self._pending_error = ErrorContext(
+                action=decision.action,
+                error_message="進展が確認できない操作を実行前に止めました。別の経路を選んでください。",
+                retry_count=guard.rejections,
+            )
+            return
+
         # 同一アクションの足踏みは待機に置換する（低速VM対策）
         if screen_unchanged and self._is_stuck_repeat(decision.action):
             logger.info(
@@ -794,8 +863,14 @@ class TaskSession:
             )
         except Exception:
             self._last_before_raw = None
+        # Observe each navigation attempt before allowing another physical input.
+        repeats = (
+            1
+            if is_back(action) or swipe_direction(action) or guard.anchor is not None
+            else decision.repeats
+        )
         for index in range(
-            min(decision.repeats, MAX_ACTIONS_PER_TASK - len(self.loop.context.action_history))
+            min(repeats, MAX_ACTIONS_PER_TASK - len(self.loop.context.action_history))
         ):
             if index:
                 await self._emit_action(action, True)
@@ -804,6 +879,11 @@ class TaskSession:
             )
             if not success or self.loop.state == AgentState.PAUSED:
                 break
+
+        if success:
+            guard.record(subtask.id, screenshot, action)
+        if success and action.action_type in CLICK_ACTIONS:
+            self._visited_clicks[visit_key] = len(self.loop.context.action_history) - 1
 
         # 画面変化を待つ。視覚系アクション後は安定するまで待機し、
         # 低速VMでの早すぎる再観測（＝同じ操作の繰返し原因）を防ぐ。
@@ -1079,7 +1159,7 @@ class TaskSession:
             await self._wait_if_paused()
             self._budget.check()
             zoom_decision = await self.llm.decide_next_action(
-                goal=self.loop.context.goal or Goal(description=""),
+                goal=self._decision_goal(),
                 current_subtask=subtask,
                 action_history=self.loop.context.action_history,
                 screenshot=zoomed,
@@ -1237,7 +1317,7 @@ class TaskSession:
         last = self.loop.context.action_history[-1]
         if last.success and last.action.action_type in NONVISUAL_ACTIONS:
             return False
-        return _image_hash(screenshot.image_bytes) == self._prev_turn_hash
+        return _image_hash(screenshot.content_bytes) == self._prev_turn_hash
 
     def _is_stuck_repeat(self, action: Action) -> bool:
         """同一アクションが連続しているか（SUBTASK_COMPLETE除く）。"""
@@ -1270,16 +1350,20 @@ class TaskSession:
             return False
         for record in reversed(self.loop.context.action_history[-3:]):
             rp = record.action.params or {}
-            if record.action.action_type != action.action_type:
+            if not record.success or record.action.action_type in (
+                ActionType.WAIT,
+                ActionType.WAIT_FOR_STILL,
+            ):
                 continue
+            if record.action.action_type != action.action_type:
+                return False
             if "x" not in rp or "y" not in rp:
                 continue
             try:
                 px, py = int(rp["x"]), int(rp["y"])
             except (TypeError, ValueError):
                 continue
-            if abs(px - x) <= REPEAT_RADIUS_PX and abs(py - y) <= REPEAT_RADIUS_PX:
-                return True
+            return abs(px - x) <= REPEAT_RADIUS_PX and abs(py - y) <= REPEAT_RADIUS_PX
         return False
 
     # ── VERIFYING フェーズ ─────────────────────
@@ -1323,7 +1407,11 @@ class TaskSession:
             if not verified:
                 self._pending_error = ErrorContext(
                     action=last.action,
-                    error_message="クリック後の画面変化を確認できませんでした",
+                    error_message=(
+                        "クリック後の画面変化を確認できませんでした。"
+                        "対象の見出しと操作ボタンが別々にある場合は同じ行のボタンを確認し、"
+                        "すでに実行された可能性のある操作は重ねて送らないでください。"
+                    ),
                     retry_count=0,
                 )
                 if last.action.action_type == ActionType.ELEMENT_CLICK:
@@ -1393,11 +1481,19 @@ class TaskSession:
                     evidence = "\n".join(filter(None, [evidence, await cua.workspace_evidence()]))
                 except (RuntimeError, OSError, TimeoutError, ValueError):
                     logger.info("現在のファイル一覧を取得できませんでした")
+            current_hash = _image_hash(screenshot.content_bytes)
+            prior_frames = tuple(
+                frame
+                for key, frame in self._evidence_frames.items()
+                if self._evidence_scope is subtask and key != current_hash
+            )
             decision = ActionDecision(
                 action=record.action,
                 expected_effect="",
                 confidence=record.confidence,
                 reasoning=record.reasoning,
+                original_request=self._instruction,
+                prior_frames=prior_frames,
                 gui_evidence=evidence,
                 working_note=self.loop.context.goal.reading_notes()
                 if self.loop.context.goal
@@ -1408,8 +1504,13 @@ class TaskSession:
             if self.decision is not None:
                 try:
                     self.decision_calls += 1
+                    expected = subtask.expected_outcome
+                    if self._instruction:
+                        expected = (
+                            f"利用者の依頼: {self._instruction}\nこの段階の期待結果: {expected}"
+                        )
                     judged = await self.decision.verify_completion(
-                        expected_outcome=subtask.expected_outcome,
+                        expected_outcome=expected,
                         evidence_text="\n".join(
                             filter(
                                 None,
@@ -1420,7 +1521,7 @@ class TaskSession:
                         image_bytes=screenshot.image_bytes,
                     )
                     self._budget.check()
-                    if judged.success is not None:
+                    if judged.success is not None and (judged.success or not prior_frames):
                         logger.info(
                             "完了確認を決定モデルで判定: success=%s prob=%.2f grade=%s",
                             judged.success,
@@ -1476,6 +1577,10 @@ class TaskSession:
             self._pending_error = None
             self.loop.verify_subtask_done()
             await self._emit_state_change()
+            return
+
+        if result.exhausted:
+            await self._fail("outcome_unverified", f"{result.reasoning} {result.evidence}")
             return
 
         fails = self._verify_failures.get(subtask.id, 0) + 1
@@ -1696,7 +1801,23 @@ class TaskSession:
                 *CUA_ACTIONS,
             ):
                 break
+            guard = self._navigation_guard
+            subtask = self.loop.context.current_subtask
+            screen = None
+            if subtask and (
+                guard.anchor is not None
+                or guard.swipes
+                or is_back(action)
+                or swipe_direction(action)
+            ):
+                screen = await self._capture_screenshot()
+                hint = guard.observe(subtask.id, screen)
+                if guard.blocks(action):
+                    self._pending_error = ErrorContext(action, hint, retries + 1)
+                    break
             success = await self._execute_recorded_action(action, plan.reasoning)
+            if success and screen is not None:
+                guard.record(subtask.id, screen, action)
             await self._emit_action(action, success)
             if not success:
                 self._pending_error = ErrorContext(action, self.executor.last_error, retries + 1)
@@ -1705,6 +1826,10 @@ class TaskSession:
         return True
 
     # ── アクション決定 ─────────────────────────
+
+    def _decision_goal(self) -> Goal:
+        goal = self.loop.context.goal or Goal(description="")
+        return replace(goal, description=self._instruction) if self._instruction else goal
 
     async def _decide_action(
         self,
@@ -1740,7 +1865,22 @@ class TaskSession:
                         ],
                     )
                 )
-        decision_goal = self.loop.context.goal or Goal(description="")
+        decision_goal = self._decision_goal()
+        references = {}
+        if getattr(self.llm, "supports_reference_frames", False) is True:
+            current_key = _image_hash(screenshot.content_bytes)
+            origins = [
+                frame
+                for key, frame in self._evidence_frames.items()
+                if key != current_key and (subtask.id, key) in self._visited_clicks
+            ]
+            history = self.loop.context.action_history
+            if len(history) >= 3 and all(swipe_direction(r.action) for r in history[-3:]):
+                # A list reader needs the earlier rows as well as the final viewport.
+                views = [v for k, v in self._evidence_frames.items() if k != current_key]
+                origins = views[:1] + views[max(1, len(views) - 2) :]
+            if origins:
+                references["prior_frames"] = tuple(origins[-3:])
         last_error: Exception | None = None
         for attempt in range(max_attempts):
             try:
@@ -1751,6 +1891,7 @@ class TaskSession:
                     screenshot=screenshot,
                     error_context=error_context,
                     platform=self._platform(),
+                    **references,
                     **({"targets": targets} if targets else {}),
                 )
                 self._budget.check()

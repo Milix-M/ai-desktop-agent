@@ -120,7 +120,11 @@ class CreationStore:
         try:
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             descriptor = os.open(self.directory / "owner.lock", os.O_CREAT | os.O_RDWR, 0o600)
-            owner = os.fdopen(descriptor, "a+b")
+            try:
+                owner = os.fdopen(descriptor, "a+b")
+            except BaseException:
+                os.close(descriptor)
+                raise
             try:
                 fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:

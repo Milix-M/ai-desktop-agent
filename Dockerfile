@@ -7,7 +7,7 @@ ARG PACKAGE_REFRESH=manual
 RUN : "$PACKAGE_REFRESH" && apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
     docker-cli \
-    android-tools-adb \
+    android-tools-adb tesseract-ocr tesseract-ocr-eng tesseract-ocr-jpn \
     && rm -rf /var/lib/apt/lists/*
 
 # uv で依存解決

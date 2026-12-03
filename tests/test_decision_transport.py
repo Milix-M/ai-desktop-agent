@@ -308,6 +308,16 @@ async def test_a_broken_answers_envelope_cannot_fall_back_to_flat_success_fields
         await provider(kind).verify_completion("保存される", "画面を確認")
 
 
+@pytest.mark.parametrize("kind", ["workers", "openrouter"])
+async def test_duplicate_achievement_cannot_authorize_completion(transport, kind):
+    content = response(kind, verify_answer()).text.replace(
+        '"noul": 0.98', '"noul": 0.01, "noul": 0.98'
+    )
+    transport(lambda _: httpx.Response(200, text=content))
+    with pytest.raises(ValueError, match="JSONキー"):
+        await provider(kind).verify_completion("保存される", "画面を確認")
+
+
 @pytest.mark.parametrize("result", [None, [], "invalid"])
 async def test_a_broken_workers_result_envelope_cannot_expose_flat_success(transport, result):
     transport(lambda _: httpx.Response(200, json={"result": result, **verify_answer()}))

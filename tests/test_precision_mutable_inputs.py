@@ -51,10 +51,11 @@ async def test_changed_click_parameters_fail_without_sending_any_pointer_input(d
         assert session.display.clicks == [] and session.display.mouse_moves == []
         assert session.llm.decide_next_action.await_count == 1
         record = session.loop.context.action_history[-1]
-        assert record.action is chosen.action and not record.success and record.error_message
+        assert record.action == chosen.action
+        assert not record.success and record.error_message
         await session._verify_phase()
         assert session.loop.state == AgentState.RECOVERING
-        assert session._pending_error.action is chosen.action
+        assert session._pending_error.action is record.action
     finally:
         await session.aclose()
 
@@ -68,10 +69,12 @@ async def test_changed_historical_coordinates_are_not_used_to_synthesize_a_zoom(
     try:
         assert await session.executor.execute(previous)
         session.loop.record_action(previous, True)
+        recorded_params = session.loop.context.action_history[-1].action.params
         if damage == "missing":
-            del params["y"]
+            del recorded_params["y"]
         else:
-            params["y"] = "not-a-coordinate"
+            recorded_params["y"] = "not-a-coordinate"
+        assert previous.params == {"x": 200, "y": 180}
         await session._execute_phase()
         assert session.llm.decide_next_action.await_count == 1
         assert session.display.clicks == [{"button": 1, "x": 200, "y": 180}] * 2

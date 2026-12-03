@@ -89,9 +89,11 @@ class VmController(DockerClientOwner):
 
     @docker_operation
     def target_vm_id(self) -> str:
+        """Return the restart target only after checking its execution requirements."""
         container = self._find_container()
         if container is None:
             raise DockerUnavailableError("vm コンテナが見つかりません")
+        self._check_restart_available(container)
         return self._environment_id(container)
 
     @staticmethod
@@ -108,7 +110,7 @@ class VmController(DockerClientOwner):
     def restart(self, timeout: int = 30, *, expected_vm_id: str | None = None) -> VmStatusInfo:
         """VMコンテナを再起動する（ゲストOSを含む再起動）。
 
-        KVMが利用できない環境ではTCG実行が遅すぎるため再起動を制限する
+        QEMUを使う環境ではKVMが利用できない場合に再起動を制限する
         （`KvmUnavailableError`）。デバッグ用の明示許可は `ALLOW_TCG_VM=true`。
         `docker restart` はコンテナ再起動の完了で戻る。
         ゲストのデスクトップが使えるようになるまで数分かかる。
@@ -122,15 +124,30 @@ class VmController(DockerClientOwner):
         with environment_lock(vm_id):
             return self._restart(container, timeout)
 
-    def _restart(self, container: Any, timeout: int) -> VmStatusInfo:
+    def _check_restart_available(self, container: Any) -> None:
         from ai_desktop_agent.server.kvm import (
             KvmUnavailableError,
             is_kvm_available,
             is_tcg_allowed,
         )
+        from ai_desktop_agent.server.vm_pool import (
+            ANDROID_SERVICE,
+            DESKTOP_SERVICE,
+            KIND_CONTAINER,
+            LABEL_KIND,
+        )
 
+        vm_id = self._environment_id(container)
+        labels = (container.attrs.get("Config") or {}).get("Labels") or {}
+        if vm_id == DESKTOP_SERVICE or (
+            vm_id not in (VM_SERVICE, ANDROID_SERVICE) and labels.get(LABEL_KIND) == KIND_CONTAINER
+        ):
+            return
         if not is_tcg_allowed() and not is_kvm_available(self._client):
             raise KvmUnavailableError()
+
+    def _restart(self, container: Any, timeout: int) -> VmStatusInfo:
+        self._check_restart_available(container)
         logger.info("VMコンテナを再起動します: %s", container.name)
         try:
             container.restart(timeout=timeout)

@@ -141,14 +141,14 @@ class TestOpenAICompatProvider:
         "model",
         ["gpt-5", "gpt-5-mini", "gpt-5.4", "gpt-5.4-2026-03-05", "gpt-6.2-sol", "gpt-6-luna"],
     )
-    async def test_sends_supported_completion_limit(self, model):
+    async def test_omits_default_completion_limit(self, model):
         provider = OpenAICompatProvider(model=model, api_key="test-key")
         try:
             send = AsyncMock(return_value=self._make_mock_response({"ok": True}))
             provider._client.chat.completions.create = send
             await provider._call("ok")
             args = send.await_args.kwargs
-            assert args["max_completion_tokens"] == provider._max_tokens
+            assert "max_completion_tokens" not in args
             assert "temperature" not in args and "max_tokens" not in args
         finally:
             await provider.aclose()
@@ -1027,3 +1027,70 @@ class TestEmptyRetry:
             await provider._call("prompt")
         assert provider._client.chat.completions.create.call_count == 3
         assert [call.args for call in provider_retry_sleep.await_args_list] == [(1.5,), (3.0,)]
+
+
+@pytest.mark.parametrize(
+    "base_url, field", [(None, "max_completion_tokens"), ("http://localhost:8000/v1", "max_tokens")]
+)
+@pytest.mark.parametrize("limit", [None, 900])
+async def test_only_explicit_limit_sent_even_after_truncation(
+    provider_retry_sleep, base_url, field, limit
+):
+    from ai_desktop_agent.agent.llm.openai_compat_provider import _SCHEMA_DECOMPOSE
+
+    provider = OpenAICompatProvider(
+        model="gpt-6.2-sol", api_key="test-key", max_tokens=limit, base_url=base_url
+    )
+    truncated = TestEmptyRetry._resp('{"subtasks":')
+    truncated.choices[0].finish_reason = "length"
+    send = AsyncMock(side_effect=[truncated, TestEmptyRetry._resp('{"subtasks":[]}')])
+    provider._client.chat.completions.create = send
+    try:
+        assert await provider._call("plan", _SCHEMA_DECOMPOSE) == {"subtasks": []}
+        assert send.await_count == 2
+        for call in send.await_args_list:
+            limits = {
+                k: v for k, v in call.kwargs.items() if k in {"max_tokens", "max_completion_tokens"}
+            }
+            assert limits == ({} if limit is None else {field: limit})
+    finally:
+        await provider.aclose()
+
+
+async def test_reground_invalid_click_in_current_frame(monkeypatch):
+    from ai_desktop_agent.vm.screen_text import ScreenWord
+
+    words = [ScreenWord("Open", 110, 40), ScreenWord("Open", 110, 90)]
+    monkeypatch.setattr(
+        "ai_desktop_agent.agent.llm.openai_compat_provider.read_screen_words", lambda _: words
+    )
+    with patch("openai.AsyncOpenAI", autospec=True):
+        provider = OpenAICompatProvider(api_key="test-key")
+    provider._call = AsyncMock(
+        side_effect=[
+            {"action_type": "left_click", "params": {"x": 4000, "y": 4000}},
+            {"action_type": "click_word", "params": {"id": 2}},
+        ]
+    )
+    result = await provider.decide_next_action(
+        Goal("Open the second row"), Subtask("s", "Open"), [], valid_screenshot()
+    )
+    assert result.action == Action(ActionType.LEFT_CLICK, {"x": 110, "y": 90})
+    first, second = provider._call.await_args_list
+    assert first.kwargs["image_bytes"] == second.kwargs["image_bytes"]
+    assert "2: (110,90) Open" in second.args[0]
+    assert "画像の外" in second.args[0]
+
+
+async def test_invalid_word_does_not_click_another_row(monkeypatch):
+    monkeypatch.setattr(
+        "ai_desktop_agent.agent.llm.openai_compat_provider.read_screen_words", lambda _: []
+    )
+    with patch("openai.AsyncOpenAI", autospec=True):
+        provider = OpenAICompatProvider(api_key="test-key")
+    provider._call = AsyncMock(return_value={"action_type": "click_word", "params": {"id": 0}})
+    with pytest.raises(ValueError, match="文字番号"):
+        await provider.decide_next_action(
+            Goal("open"), Subtask("s", "open"), [], valid_screenshot()
+        )
+    assert provider._call.await_count == 2

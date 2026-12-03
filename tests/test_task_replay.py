@@ -328,9 +328,16 @@ async def test_key_rotation_does_not_change_the_request_fingerprint(replay_serve
 async def test_manual_handoff_replay_keeps_the_same_consent_request(replay_server, monkeypatch):
     _, made, _ = replay_server
     original = server._create_session
+    handoff = asyncio.Event()
 
     def create(display):
         session = original(display)
+
+        def observe_handoff(state, context):
+            if session.manual_input is not None:
+                handoff.set()
+
+        session.on_state_change(observe_handoff)
 
         async def manual():
             await session._execute_recorded_action(
@@ -349,9 +356,7 @@ async def test_manual_handoff_replay_keeps_the_same_consent_request(replay_serve
         first = (await api.post("/tasks", json=BODY, headers=KEY)).json()
         session = made[0]
         try:
-            async with asyncio.timeout(1):
-                while session.manual_input is None:
-                    await asyncio.sleep(0)
+            await asyncio.wait_for(handoff.wait(), 10)
             pending = session.manual_input.copy()
             replay = await api.post("/tasks", json=BODY, headers=KEY)
             assert replay.status_code == 200 and replay.json()["replayed"] is True

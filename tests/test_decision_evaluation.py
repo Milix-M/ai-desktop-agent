@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.decision.eval import (
     build_recover_cases,
     build_verify_cases,
@@ -25,7 +26,11 @@ from ai_desktop_agent.agent.decision.types import (
     RecoverCase,
     VerifyCase,
 )
-from ai_desktop_agent.server.store import StoredAction, TaskRecord
+from ai_desktop_agent.agent.llm.mock import MockLLMProvider
+from ai_desktop_agent.agent.state import Goal, Subtask
+from ai_desktop_agent.server.session import TaskSession
+from ai_desktop_agent.server.store import StoredAction, TaskRecord, TaskStore
+from ai_desktop_agent.vm.fake import FakeDisplayBackend
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -91,6 +96,38 @@ def test_failures_after_a_completion_declaration_are_only_weak_negative_labels()
     record["actions"].append({"action_type": "left_click", "success": False})
     assert build_verify_cases([record])[0].label is False
     assert build_verify_cases([record])[0].weak is True
+
+
+async def test_retried_and_replanned_actions_keep_their_original_subtask_after_reload(tmp_path):
+    store = TaskStore(tmp_path)
+    session = TaskSession(llm=MockLLMProvider(), display=FakeDisplayBackend(), store=store)
+    loop = session.loop
+    try:
+        loop.start(Goal("save report"))
+        loop.understanding_done()
+        loop.plan_ready([Subtask("old", "open report", "report visible")])
+        loop.record_action(Action(ActionType.WAIT, {"seconds": 0}), False, "missing")
+        for _ in range(2):
+            loop.record_action(Action(ActionType.SUBTASK_COMPLETE), True)
+        loop.action_executed()
+        loop.wait_complete()
+        loop.verify_failed()
+        loop.recover_replan()
+        loop.plan_ready([Subtask("new", "save report", "file saved")])
+        loop.record_action(Action(ActionType.SUBTASK_COMPLETE), True)
+        loop.action_executed()
+        loop.wait_complete()
+        loop.verify_subtask_done()
+        store.save(session.snapshot())
+    finally:
+        await session.aclose()
+    records = load_task_records(store._dir)
+    assert [c.expected_outcome for c in build_verify_cases(records)] == [
+        "report visible",
+        "report visible",
+        "file saved",
+    ]
+    assert [c.subtask_description for c in build_recover_cases(records)] == ["open report"]
 
 
 @pytest.mark.parametrize(

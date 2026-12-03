@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
+import pytest
 
 from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
@@ -65,6 +66,31 @@ async def test_result_export_preserves_values_and_excludes_task_history(tmp_path
             "result": [],
         }
         assert (await api.get("/tasks/missing/result.json")).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "data_json",
+    ['{"orders":[{"count":0,"count":5}]}', '{"orders":{"[REDACTED]":0,"sensitive-result-key":5}}'],
+)
+async def test_ambiguous_result_data_keeps_only_the_verified_summary(
+    tmp_path, monkeypatch, data_json
+):
+    monkeypatch.setenv("RESULT_API_KEY", "sensitive-result-key")
+    store = TaskStore(tmp_path)
+    decision = ActionDecision(
+        Action(ActionType.SUBTASK_COMPLETE, {"summary": "一覧を確認", "data_json": data_json}),
+        "画面確認",
+        1.0,
+        "一覧を確認した",
+    )
+    session = TaskSession(
+        llm=MockLLMProvider(decide_result=decision),
+        display=FakeDisplayBackend(),
+        store=store,
+        decision=None,
+    )
+    assert await session.run("一覧を確認する")
+    assert TaskStore(tmp_path).load(session.id).result == [TaskOutput(summary="一覧を確認")]
 
 
 async def test_task_result_survives_reload_and_is_signed_for_webhook(tmp_path, monkeypatch):
