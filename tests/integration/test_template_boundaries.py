@@ -11,8 +11,6 @@ import pytest
 from PIL import Image
 
 from ai_desktop_agent.vm.matcher import find_template
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
 
 pytestmark = [
     pytest.mark.desktop_integration,

@@ -10,22 +10,13 @@ import pytest
 from docker.errors import NotFound
 
 from ai_desktop_agent.server.networks import LABEL_PROJECT
+from tests.support.live_guest import GUEST
 
 pytestmark = [
     pytest.mark.desktop_integration,
     pytest.mark.skipif(os.environ.get("RUN_DESKTOP_SMOKE") != "1", reason="real Docker opt-in"),
 ]
 
-GUEST = """import socket,sys
-server=socket.socket()
-server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-server.bind(('0.0.0.0',5555))
-server.listen(8)
-print('ready',flush=True)
-while True:
-    connection,_=server.accept()
-    with connection: connection.sendall(sys.argv[1].encode())
-"""
 
 PROBE = """import json,socket,sys,time
 from ai_desktop_agent.server.android_provision import AndroidProvisioner

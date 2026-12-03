@@ -7,9 +7,6 @@ import uuid
 import docker
 import pytest
 
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
-
 pytestmark = [
     pytest.mark.desktop_integration,
     pytest.mark.skipif(os.environ.get("RUN_DESKTOP_SMOKE") != "1", reason="real desktop opt-in"),

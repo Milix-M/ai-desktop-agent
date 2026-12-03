@@ -19,7 +19,6 @@ from ai_desktop_agent.server.vm_pool import VmInfo
 from ai_desktop_agent.server.websocket_protocol import AgentWebSocketProtocol
 from tests.browser import BROWSER, browser
 from tests.http import TEST_ACCESS_KEY
-from tests.integration.test_browser_manual_input import frontend as frontend
 
 pytestmark = [
     pytest.mark.desktop_integration,

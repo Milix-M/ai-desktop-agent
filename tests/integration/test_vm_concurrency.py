@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from ai_desktop_agent.server.networks import LABEL_PROJECT
-from tests.integration.test_vm_creations import CreationProject
+from tests.support.live_vm_creations import CreationProject
 
 pytestmark = [
     pytest.mark.desktop_integration,

@@ -8,7 +8,6 @@ import socket
 import uuid
 from types import SimpleNamespace
 
-import docker
 import httpx
 import pytest
 import uvicorn
@@ -24,35 +23,12 @@ from ai_desktop_agent.server.vm_pool import VmInfo
 from ai_desktop_agent.server.websocket_protocol import AgentWebSocketProtocol
 from tests.browser import BROWSER, browser
 from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
 
 pytestmark = [
     pytest.mark.desktop_integration,
     pytest.mark.skipif(os.environ.get("RUN_DESKTOP_SMOKE") != "1", reason="real desktop opt-in"),
     pytest.mark.skipif(BROWSER is None, reason="Chromium or Chrome is required"),
 ]
-
-
-@pytest.fixture
-def frontend():
-    if url := os.environ.get("FRONTEND_SMOKE_URL"):
-        yield url
-        return
-    client = docker.from_env(timeout=15)
-    container = client.containers.run(
-        os.environ.get("FRONTEND_SMOKE_IMAGE", "ai-desktop-agent-frontend-smoke"),
-        detach=True,
-        ports={"3000/tcp": ("127.0.0.1", None)},
-        labels={"ai-desktop-agent.test": "browser-handoff-" + uuid.uuid4().hex},
-    )
-    try:
-        container.reload()
-        port = container.attrs["NetworkSettings"]["Ports"]["3000/tcp"][0]["HostPort"]
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        container.remove(force=True)
-        client.close()
 
 
 def input_state(desktop, env):

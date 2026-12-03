@@ -18,10 +18,8 @@ from ai_desktop_agent.server import app as server
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AuthenticatedClient
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
-from tests.integration.test_model_metadata import terminal as terminal
-from tests.test_task_budget import completion
+from tests.support.live_model_metadata import terminal as terminal
+from tests.support.model_transport import completion
 
 pytestmark = [
     pytest.mark.desktop_integration,
