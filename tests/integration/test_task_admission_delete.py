@@ -7,9 +7,6 @@ import uuid
 import docker
 import pytest
 
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
-
 pytestmark = [
     pytest.mark.desktop_integration,
     pytest.mark.skipif(os.environ.get("RUN_DESKTOP_SMOKE") != "1", reason="real desktop opt-in"),
@@ -29,6 +26,8 @@ import uvicorn
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
+from ai_desktop_agent.server import vm_access
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.vnc_client import VNCClient
@@ -41,8 +40,8 @@ async def main():
     loop = asyncio.get_running_loop()
     previous_factory = loop.get_task_factory()
     store = TaskStore(Path(tempfile.mkdtemp()) / "records")
-    server._store = store
-    server._resolve_vm = lambda vm: SimpleNamespace(id=vm, vnc_host="127.0.0.1")
+    backend_runtime.store = store
+    vm_access.resolve_vm = lambda vm: SimpleNamespace(id=vm, vnc_host="127.0.0.1")
 
     class WaitingModel(MockLLMProvider):
         async def decide_next_action(self, *args, **kwargs):
@@ -56,7 +55,7 @@ async def main():
         made.append(session)
         return session
 
-    server._create_session = create
+    backend_runtime.create_session = create
 
     def factory(loop, coro, **kwargs):
         if getattr(coro, "cr_code", None) is TaskSession.start_async.__code__:

@@ -8,7 +8,6 @@ import socket
 import uuid
 from types import SimpleNamespace
 
-import docker
 import httpx
 import pytest
 import uvicorn
@@ -17,6 +16,7 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime, task_events
 from ai_desktop_agent.server.browser_access import ALLOWED_ORIGINS
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -24,35 +24,12 @@ from ai_desktop_agent.server.vm_pool import VmInfo
 from ai_desktop_agent.server.websocket_protocol import AgentWebSocketProtocol
 from tests.browser import BROWSER, browser
 from tests.http import AUTH_HEADERS, TEST_ACCESS_KEY
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
 
 pytestmark = [
     pytest.mark.desktop_integration,
     pytest.mark.skipif(os.environ.get("RUN_DESKTOP_SMOKE") != "1", reason="real desktop opt-in"),
     pytest.mark.skipif(BROWSER is None, reason="Chromium or Chrome is required"),
 ]
-
-
-@pytest.fixture
-def frontend():
-    if url := os.environ.get("FRONTEND_SMOKE_URL"):
-        yield url
-        return
-    client = docker.from_env(timeout=15)
-    container = client.containers.run(
-        os.environ.get("FRONTEND_SMOKE_IMAGE", "ai-desktop-agent-frontend-smoke"),
-        detach=True,
-        ports={"3000/tcp": ("127.0.0.1", None)},
-        labels={"ai-desktop-agent.test": "browser-handoff-" + uuid.uuid4().hex},
-    )
-    try:
-        container.reload()
-        port = container.attrs["NetworkSettings"]["Ports"]["3000/tcp"][0]["HostPort"]
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        container.remove(force=True)
-        client.close()
 
 
 def input_state(desktop, env):
@@ -124,7 +101,7 @@ async def test_browser_handoff_accepts_input_only_while_the_model_is_waiting(
     finish_agent = asyncio.Event()
     corrupt_next_state = asyncio.Event()
     stall_state = asyncio.Event()
-    original_send = server._send_json
+    original_send = task_events.send_json
 
     async def send_status(ws, payload, timeout=5.0):
         # Keep the status socket and heartbeat healthy while the application
@@ -137,7 +114,7 @@ async def test_browser_handoff_accepts_input_only_while_the_model_is_waiting(
         return await original_send(ws, payload, timeout)
 
     if status_channel in {"malformed", "stalled"}:
-        monkeypatch.setattr(server, "_send_json", send_status)
+        monkeypatch.setattr(task_events, "send_json", send_status)
 
     class ManualProvider(MockLLMProvider):
         async def decide_next_action(self, *args, **kwargs):
@@ -172,12 +149,12 @@ async def test_browser_handoff_accepts_input_only_while_the_model_is_waiting(
         sessions.append(session)
         return session
 
-    monkeypatch.setattr(server, "_pool", pool)
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "pool", pool)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     # The fixture replaces environment discovery and model decisions. HTTP auth,
     # task state, WebSocket synchronization, noVNC and desktop input remain real.
     original_origins = ALLOWED_ORIGINS[:]

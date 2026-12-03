@@ -14,6 +14,7 @@ from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.android_provision import AndroidProvisioner
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskRecord
@@ -55,14 +56,16 @@ class ObservedSetup(AndroidProvisioner):
 
 
 def create_session(display):
-    session = TaskSession(llm=HeldModel(), display=display, store=server.get_store(), decision=None)
+    session = TaskSession(
+        llm=HeldModel(), display=display, store=backend_runtime.get_store(), decision=None
+    )
     sessions.append(session)
     return session
 
 
 async def exercise():
     global complete
-    store = server.get_store()
+    store = backend_runtime.get_store()
     store.save(TaskRecord("old-running", "unfinished report", "executing"))
     async with server.lifespan(server.app):
         assert store.load("old-running").state == "interrupted"
@@ -125,14 +128,15 @@ async def exercise():
             assert set(state) == {"and-first", "and-other"}
             assert all(record["done"] for record in state.values())
             assert {key: record["data_id"] for key, record in state.items()} == {
-                vm_id: "container:" + server.get_pool().instance_id(vm_id) for vm_id in state
+                vm_id: "container:" + backend_runtime.get_pool().instance_id(vm_id)
+                for vm_id in state
             }
             proof["state"] = state
             proof["sessions"] = [
                 store.load(session.id).to_dict(include_actions=False) for session in sessions
             ]
             await cycle("already-done", [])
-    assert server._android_provisioner is None and not server._sessions
+    assert backend_runtime.android_provisioner is None and not backend_runtime.sessions
     proof["closed"] = all(
         not session.is_running and not session.display.is_connected for session in sessions
     )
@@ -150,7 +154,7 @@ if __name__ == "__main__":
     try:
         with (
             patch("ai_desktop_agent.server.android_provision.AndroidProvisioner", ObservedSetup),
-            patch.object(server, "_create_session", create_session),
+            patch.object(backend_runtime, "create_session", create_session),
         ):
             asyncio.run(exercise())
     finally:

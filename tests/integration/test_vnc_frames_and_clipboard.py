@@ -11,9 +11,7 @@ from PIL import Image
 from twisted.internet import reactor
 
 from ai_desktop_agent.vm.clipboard import REQUEST
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
-from tests.integration.test_model_metadata import terminal as terminal
+from tests.support.live_model_metadata import terminal as terminal
 
 pytestmark = [
     pytest.mark.desktop_integration,

@@ -185,10 +185,11 @@ class VmController(DockerClientOwner):
                 raise DockerUnavailableError(
                     "VMを確認できません。Dockerの接続と権限を確認してください"
                 ) from error
+        from ai_desktop_agent.server.vm_discovery import VmDiscovery
         from ai_desktop_agent.server.vm_pool import VmPool
 
-        candidates = VmPool(client=client)._fixed_containers(client, VM_SERVICE)
-        return VmPool._pick_fixed(candidates, VM_SERVICE)
+        candidates = VmPool(client=client).discovery.fixed_containers(client, VM_SERVICE)
+        return VmDiscovery.pick_fixed(candidates, VM_SERVICE)
 
 
 def get_vm_controller() -> VmController:

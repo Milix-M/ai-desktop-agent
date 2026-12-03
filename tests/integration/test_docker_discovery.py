@@ -34,7 +34,7 @@ def inspect(reference):
     return original(reference)
 client.api.inspect_container=inspect
 pool=VmPool(client=client,state_file='/tmp/discovery-probe/vms.json',overlays_dir='/tmp/discovery-probe/disks')
-pool._save_state('desk-legacy',{'name':'legacy'})
+pool.metadata.save('desk-legacy',{'name':'legacy'})
 assert {vm.id for vm in pool.list_vms()}=={'vm','desk-query','desk-legacy'}
 assert pool.stop_vm('vm',timeout=1).status=='exited'
 assert pool.start_vm('vm').id=='vm'
@@ -43,7 +43,7 @@ try:
         raise RuntimeError('controlled actor failure')
 except RuntimeError as error:
     assert str(error)=='controlled actor failure'
-assert pool._load_state('desk-broken') is None
+assert pool.metadata.get('desk-broken') is None
 volumes=WorkspaceVolumes(client,project)
 volume=client.volumes.get(project+'_home_desk-helper')
 try:

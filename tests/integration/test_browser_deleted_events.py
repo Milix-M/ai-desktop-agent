@@ -15,9 +15,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from ai_desktop_agent.server.vnc_proxy import proxy_vnc
 from ai_desktop_agent.server.websocket_protocol import AgentWebSocketProtocol
 from tests.browser import BROWSER, browser
-from tests.integration.test_browser_manual_input import frontend as frontend
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
 
 pytestmark = [
     pytest.mark.desktop_integration,

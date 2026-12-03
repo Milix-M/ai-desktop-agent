@@ -12,6 +12,7 @@ import uvicorn
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.browser_access import ALLOWED_ORIGINS
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -19,9 +20,6 @@ from ai_desktop_agent.server.vm_pool import VmInfo
 from ai_desktop_agent.server.websocket_protocol import AgentWebSocketProtocol
 from tests.browser import BROWSER, browser
 from tests.http import TEST_ACCESS_KEY
-from tests.integration.test_browser_manual_input import frontend as frontend
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
 
 pytestmark = [
     pytest.mark.desktop_integration,
@@ -69,12 +67,12 @@ async def test_a_nonstring_saved_key_cannot_replay_a_previous_completed_instruct
         sessions.append(session)
         return session
 
-    monkeypatch.setattr(server, "_pool", Pool())
-    monkeypatch.setattr(server, "_store", store)
-    monkeypatch.setattr(server, "_sessions", {})
-    monkeypatch.setattr(server, "_active_session", None)
-    monkeypatch.setattr(server, "_android_provisioner", None)
-    monkeypatch.setattr(server, "_create_session", create_session)
+    monkeypatch.setattr(backend_runtime, "pool", Pool())
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(backend_runtime, "create_session", create_session)
     origins = ALLOWED_ORIGINS[:]
     ALLOWED_ORIGINS.append(frontend)
     posts = []

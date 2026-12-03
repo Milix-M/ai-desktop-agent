@@ -6,6 +6,10 @@ import docker
 import pytest
 from docker.models.containers import ContainerCollection
 
+from tests.support.live_desktop import desktop as desktop
+from tests.support.live_desktop import vnc_runtime as vnc_runtime
+from tests.support.live_frontend import frontend as frontend
+
 
 @pytest.fixture(scope="session", autouse=True)
 def container_coverage():

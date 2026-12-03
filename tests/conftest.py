@@ -28,8 +28,13 @@ def _record_module_sleeps(monkeypatch, module):
 @pytest.fixture
 def session_retry_sleep(monkeypatch):
     from ai_desktop_agent.server import session
+    from ai_desktop_agent.server.session_phases import execution, recovery, selection, verification
 
-    return _record_module_sleeps(monkeypatch, session)
+    sleep = _record_module_sleeps(monkeypatch, session)
+    for phase in (execution, recovery, selection, verification):
+        if hasattr(phase, "asyncio"):
+            monkeypatch.setattr(phase, "asyncio", session.asyncio)
+    return sleep
 
 
 @pytest.fixture
@@ -47,9 +52,9 @@ def executor_sleep(monkeypatch):
 
 @pytest.fixture
 def provider_retry_sleep(monkeypatch):
-    from ai_desktop_agent.agent.llm import openai_compat_provider
+    from ai_desktop_agent.agent.llm import chat_transport
 
-    return _record_module_sleeps(monkeypatch, openai_compat_provider)
+    return _record_module_sleeps(monkeypatch, chat_transport)
 
 
 @pytest.fixture

@@ -10,7 +10,7 @@ from ai_desktop_agent.server.vm_control import DockerUnavailableError
 from ai_desktop_agent.server.vm_creations import CreationStore, VmCreationService
 from ai_desktop_agent.server.vm_pool import VmPool
 from ai_desktop_agent.vm.async_io import reserve_vm_creation_slot
-from tests.test_vm_pool import _FakeDocker
+from tests.support.docker_fakes import _FakeDocker
 
 KEY = "loop-shutdown-owned-key-0123456789"
 NAME = "saved environment"

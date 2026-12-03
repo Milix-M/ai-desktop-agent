@@ -94,8 +94,8 @@ os.symlink('/tmp',root/'temporary-files')
                     all=True, filters={"label": f"{LABEL_PROJECT}={project}"}
                 )
             ]
-            name = pool._load_state("desktop")["last_home_backup"]
-            volume_name = pool._load_state("desktop")["home_volume"]
+            name = pool.metadata.get("desktop")["last_home_backup"]
+            volume_name = pool.metadata.get("desktop")["home_volume"]
             assert upgrade.backups.verified(name)[1]["source_id"] == source.id
             source.remove()
             current = desktop({volume_name: {"bind": HOME, "mode": "rw"}})

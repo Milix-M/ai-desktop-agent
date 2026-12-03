@@ -16,9 +16,7 @@ from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvid
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.vnc_client import VNCClient
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
-from tests.test_task_budget import completion
+from tests.support.model_transport import completion
 
 pytestmark = [
     pytest.mark.desktop_integration,

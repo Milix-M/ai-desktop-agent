@@ -10,7 +10,6 @@ import pytest
 import uvicorn
 
 from tests.browser import BROWSER, browser
-from tests.integration.test_browser_manual_input import frontend as frontend
 
 pytestmark = [
     pytest.mark.desktop_integration,

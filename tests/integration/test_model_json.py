@@ -14,9 +14,7 @@ from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvid
 from ai_desktop_agent.agent.state import Goal, Subtask
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.vm.vnc_client import VNCClient
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
-from tests.test_task_budget import completion
+from tests.support.model_transport import completion
 
 pytestmark = [
     pytest.mark.desktop_integration,
@@ -98,7 +96,7 @@ async def test_invalid_model_json_cannot_write_to_the_actual_desktop(
         session.loop.plan_ready([Subtask("s1", "入力を確認する")])
         error = None
         try:
-            await session._execute_phase()
+            await session.execution.run()
         except ValueError as caught:
             error = caught
         assert desktop.exec_run(["test", "-e", proof]).exit_code != 0

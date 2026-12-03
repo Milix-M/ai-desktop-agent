@@ -10,7 +10,7 @@ import pytest
 from docker.errors import NotFound
 
 from ai_desktop_agent.server.networks import LABEL_PROJECT
-from tests.integration.test_vm_primary import GUEST
+from tests.support.live_guest import GUEST
 
 pytestmark = [
     pytest.mark.desktop_integration,

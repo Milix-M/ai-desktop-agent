@@ -8,13 +8,11 @@ import shlex
 import socket
 import subprocess
 import threading
-import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import docker
 import pytest
 from httpx import ASGITransport
 
@@ -23,6 +21,7 @@ from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision, DecompositionResult, VerificationResult
 from ai_desktop_agent.agent.state import AgentState, Subtask
 from ai_desktop_agent.server import app as server_app
+from ai_desktop_agent.server import backend_runtime, vm_access, vm_locks
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.vnc_client import VNCClient
@@ -32,54 +31,6 @@ pytestmark = [
     pytest.mark.desktop_integration,
     pytest.mark.skipif(os.environ.get("RUN_DESKTOP_SMOKE") != "1", reason="real desktop opt-in"),
 ]
-
-
-@pytest.fixture(scope="session")
-def vnc_runtime():
-    yield
-    VNCClient.shutdown_runtime()
-
-
-@pytest.fixture(scope="module")
-def desktop(vnc_runtime):
-    client = docker.from_env(timeout=10)
-    image = os.environ.get("DESKTOP_SMOKE_IMAGE", "ai-desktop-agent-desktop-smoke")
-    owner = uuid.uuid4().hex
-    container = None
-    try:
-        container = client.containers.run(
-            image,
-            detach=True,
-            ports={"5900/tcp": ("127.0.0.1", None)},
-            shm_size="1g",
-            labels={"ai-desktop-agent.smoke": owner},
-        )
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            container.reload()
-            health = container.attrs.get("State", {}).get("Health", {}).get("Status")
-            if health == "healthy":
-                yield container
-                return
-            if container.status == "exited":
-                pytest.fail(container.logs().decode())
-            time.sleep(0.5)
-        pytest.fail("VNC did not become healthy: " + container.logs().decode())
-    finally:
-        try:
-            # Docker may accept creation before its HTTP response is lost.
-            owned = (
-                [container]
-                if container is not None
-                else client.containers.list(
-                    all=True, filters={"label": "ai-desktop-agent.smoke=" + owner}
-                )
-            )
-            for item in owned:
-                with contextlib.suppress(docker.errors.NotFound):
-                    item.remove(force=True)
-        finally:
-            client.close()
 
 
 def test_firefox_can_render_a_page_without_snap(desktop):
@@ -186,15 +137,15 @@ async def test_cancelled_task_submission_closes_real_vnc(desktop, tmp_path, monk
             assert release.wait(5)
         return session
 
-    monkeypatch.setattr(server_app, "_store", TaskStore(tmp_path))
-    monkeypatch.setattr(server_app, "_sessions", {})
-    monkeypatch.setattr(server_app, "_active_session", None)
-    monkeypatch.setattr(server_app, "_vm_operations", server_app.AsyncKeyedLocks())
-    monkeypatch.setattr(server_app, "_android_provisioner", None)
-    monkeypatch.setattr(server_app, "_resolve_vm", lambda _: SimpleNamespace(id="desktop"))
-    monkeypatch.setattr(server_app, "_default_vm_id", lambda: "desktop")
-    monkeypatch.setattr(server_app, "_connect_vm_display", connect)
-    monkeypatch.setattr(server_app, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="desktop"))
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "desktop")
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     async with AuthenticatedClient(
         transport=ASGITransport(app=server_app.app), base_url="http://test"
     ) as api:
@@ -214,8 +165,8 @@ async def test_cancelled_task_submission_closes_real_vnc(desktop, tmp_path, monk
             async with asyncio.timeout(2):
                 while not transport.disconnected:
                     await asyncio.sleep(0.01)
-            assert not server_app._sessions
-            assert server_app._active_session is None
+            assert not backend_runtime.sessions
+            assert backend_runtime.active_session is None
             if phase == "session":
                 provider.aclose.assert_awaited_once()
             else:
@@ -269,25 +220,25 @@ async def test_replayed_submission_appends_once_via_real_vnc(desktop, tmp_path, 
         session = TaskSession(llm=MockLLMProvider(), display=display, store=store, decision=None)
 
         async def finish():
-            await session._execute_recorded_action(
+            await session.execution.execute_recorded_action(
                 Action(ActionType.TYPE, {"text": f"printf 'once\\n' >> {shlex.quote(proof)}\n"}),
                 "1行追記する",
             )
             session.loop.context.state = AgentState.COMPLETED
 
-        session._execute_phase = finish
+        session.execution.run = finish
         made.append(session)
         return session
 
-    monkeypatch.setattr(server_app, "_store", store)
-    monkeypatch.setattr(server_app, "_sessions", {})
-    monkeypatch.setattr(server_app, "_active_session", None)
-    monkeypatch.setattr(server_app, "_vm_operations", server_app.AsyncKeyedLocks())
-    monkeypatch.setattr(server_app, "_android_provisioner", None)
-    monkeypatch.setattr(server_app, "_resolve_vm", lambda _: SimpleNamespace(id="desktop"))
-    monkeypatch.setattr(server_app, "_default_vm_id", lambda: "desktop")
-    monkeypatch.setattr(server_app, "_connect_vm_display", connect)
-    monkeypatch.setattr(server_app, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="desktop"))
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "desktop")
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     headers = {"Idempotency-Key": "real-vnc-retry-" + uuid.uuid4().hex}
     body = {"instruction": "1行だけ追記する", "vm_id": "desktop"}
     try:
@@ -340,19 +291,19 @@ async def test_stale_controls_do_not_touch_a_replacement_with_real_vnc(
             session.ready.set()
             await asyncio.Event().wait()
 
-        session._execute_phase = wait
+        session.execution.run = wait
         made.append(session)
         return session
 
-    monkeypatch.setattr(server_app, "_store", store)
-    monkeypatch.setattr(server_app, "_sessions", {})
-    monkeypatch.setattr(server_app, "_active_session", None)
-    monkeypatch.setattr(server_app, "_vm_operations", server_app.AsyncKeyedLocks())
-    monkeypatch.setattr(server_app, "_android_provisioner", None)
-    monkeypatch.setattr(server_app, "_resolve_vm", lambda _: SimpleNamespace(id="desktop"))
-    monkeypatch.setattr(server_app, "_default_vm_id", lambda: "desktop")
-    monkeypatch.setattr(server_app, "_connect_vm_display", connect)
-    monkeypatch.setattr(server_app, "_create_session", create)
+    monkeypatch.setattr(backend_runtime, "store", store)
+    monkeypatch.setattr(backend_runtime, "sessions", {})
+    monkeypatch.setattr(backend_runtime, "active_session", None)
+    monkeypatch.setattr(backend_runtime, "vm_operations", vm_locks.AsyncKeyedLocks())
+    monkeypatch.setattr(backend_runtime, "android_provisioner", None)
+    monkeypatch.setattr(vm_access, "resolve_vm", lambda _: SimpleNamespace(id="desktop"))
+    monkeypatch.setattr(vm_access, "default_vm_id", lambda: "desktop")
+    monkeypatch.setattr(vm_access, "connect_vm_display", connect)
+    monkeypatch.setattr(backend_runtime, "create_session", create)
     try:
         async with AuthenticatedClient(
             transport=ASGITransport(app=server_app.app), base_url="http://test"
@@ -524,6 +475,7 @@ async def test_manual_password_input_is_not_sent_to_the_model_or_task_history(
     from httpx import ASGITransport
 
     from ai_desktop_agent.server import app as server_app
+    from ai_desktop_agent.server import backend_runtime
     from tests.http import AuthenticatedClient
 
     proof = f"/tmp/manual-password-{uuid.uuid4().hex}"
@@ -636,8 +588,8 @@ HTTPServer(('127.0.0.1',8765),Handler).serve_forever()
     model = ManualProvider()
     session = TaskSession(llm=model, display=display, store=TaskStore(tmp_path), decision=None)
     session.vm_id = "desktop"
-    monkeypatch.setattr(server_app, "_sessions", {session.id: session})
-    monkeypatch.setattr(server_app, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     pending = asyncio.Event()
     session.on_state_change(
         lambda state, _: pending.set() if state.value == "awaiting_user" else None

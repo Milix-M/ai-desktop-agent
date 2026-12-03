@@ -15,14 +15,13 @@ from ai_desktop_agent.agent.budget import ExecutionLimits
 from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
 from ai_desktop_agent.agent.state import AgentState
 from ai_desktop_agent.server import app as server
+from ai_desktop_agent.server import backend_runtime
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from tests.http import AuthenticatedClient
-from tests.integration.test_desktop_smoke import desktop as desktop
-from tests.integration.test_desktop_smoke import vnc_runtime as vnc_runtime
-from tests.integration.test_model_metadata import terminal as terminal
-from tests.test_model_metadata import metadata_reply
-from tests.test_task_budget import completion
+from tests.support.live_model_metadata import terminal as terminal
+from tests.support.model_metadata import metadata_reply
+from tests.support.model_transport import completion
 
 pytestmark = [
     pytest.mark.desktop_integration,
@@ -90,9 +89,9 @@ async def test_http_stop_during_terminal_delivery_keeps_the_real_result_and_one_
 
     session.on_state_change(changed)
     session.on_complete(complete)
-    monkeypatch.setattr(server, "_store", session._store)
-    monkeypatch.setattr(server, "_sessions", {session.id: session})
-    monkeypatch.setattr(server, "_active_session", session)
+    monkeypatch.setattr(backend_runtime, "store", session._store)
+    monkeypatch.setattr(backend_runtime, "sessions", {session.id: session})
+    monkeypatch.setattr(backend_runtime, "active_session", session)
     try:
         async with asyncio.timeout(10):
             while not api.started:
@@ -129,9 +128,9 @@ async def test_http_stop_during_terminal_delivery_keeps_the_real_result_and_one_
         assert states == ["completed"] and completions == [True]
         assert result["artifact"] == "terminal-result" and result["requests_after_stop"] == 0
         assert not display.is_connected
-        monkeypatch.setattr(server, "_store", TaskStore(tmp_path))
-        monkeypatch.setattr(server, "_sessions", {})
-        monkeypatch.setattr(server, "_active_session", None)
+        monkeypatch.setattr(backend_runtime, "store", TaskStore(tmp_path))
+        monkeypatch.setattr(backend_runtime, "sessions", {})
+        monkeypatch.setattr(backend_runtime, "active_session", None)
         async with AuthenticatedClient(
             transport=httpx.ASGITransport(app=server.app), base_url="http://test"
         ) as client:

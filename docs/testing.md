@@ -13,10 +13,12 @@ npm --prefix frontend ci
 
 ## 変更した箇所を確認する
 
-バックエンドはファイルとテスト名、画面はファイルで対象を絞れます。
+Pythonの通常テストは検査する機能で分けています。タスク実行は `tests/agent/`、通信と認証は `tests/api/`、モデル応答は `tests/models/`、作業環境は `tests/environments/` にあります。[テスト一覧](../tests)
+
+Docker・ブラウザを使うテストは `tests/integration/`、共有するDockerクライアントの代替実装やモデル応答は `tests/support/` に置きます。画面のテストは対象のコンポーネントやフックの隣にあります。次の例はモデルの確信度と指示入力欄を個別に検査します。
 
 ```bash
-uv run --frozen --extra mcp pytest tests/test_model_response_validation.py -k confidence
+uv run --frozen --extra mcp pytest tests/models/test_model_response_validation.py -k confidence
 npm --prefix frontend test -- src/components/InstructionInput.test.tsx
 ```
 
@@ -34,7 +36,7 @@ npm --prefix frontend run build
 
 ## カバレッジと結果を確認する
 
-Pythonは行と分岐を測定します。フロントエンドでは行と関数のカバレッジが100%を下回ると検査が失敗します。
+Pythonでは、実行した行と分岐を測定します。フロントエンドでは行と関数のカバレッジが100%を下回ると検査が失敗します。
 
 ```bash
 uv run --frozen --extra mcp pytest -m 'not desktop_integration' --cov=ai_desktop_agent --cov-branch --cov-report=xml --cov-report=term-missing
