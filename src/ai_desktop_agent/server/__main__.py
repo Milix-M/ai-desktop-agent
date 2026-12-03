@@ -30,7 +30,7 @@ def run_server(host: str, port: int, *, reload: bool = False) -> None:
 def main():
     with VmPool() as pool:
         client = pool._docker()
-        networks = EnvironmentNetworks(client, pool._project_name(client))
+        networks = EnvironmentNetworks(client, pool.discovery.project_name(client))
         address = networks.management_address()
         os.environ["AGENT_MANAGEMENT_CIDRS"] = ",".join(networks.management_subnets())
     logging.getLogger(__name__).info("管理APIの待受IP: %s", address)

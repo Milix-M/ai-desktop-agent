@@ -68,10 +68,10 @@ class TestCreateRemove:
         container = client.containers.items[-1]
         volume = next(iter(client.volumes.items.values()))
         if existing == "container":
-            pool._drop_state(first.id)
+            pool.metadata.remove(first.id)
         else:
             container.remove()
-        allocation = pool._load_state(first.id)
+        allocation = pool.metadata.get(first.id)
 
         def name_conflict(*args, **kwargs):
             raise APIError("container name already in use")
@@ -82,7 +82,7 @@ class TestCreateRemove:
 
         assert container.removed is (existing == "allocation")
         assert client.volumes.get(volume.name) is volume
-        assert pool._load_state(first.id) == allocation
+        assert pool.metadata.get(first.id) == allocation
 
     def test_create_vm(self, pool):
         pool, client = pool

@@ -2007,10 +2007,7 @@ class TaskSession:
 
     def _platform(self) -> str:
         """LLMプロンプト切替用のプラットフォーム名（android/linux）。"""
-        from ai_desktop_agent.agent.llm.openai_compat_provider import (
-            PLATFORM_ANDROID,
-            PLATFORM_LINUX,
-        )
+        from ai_desktop_agent.agent.llm.prompts import PLATFORM_ANDROID, PLATFORM_LINUX
 
         return PLATFORM_ANDROID if self._is_android_vm() else PLATFORM_LINUX
 

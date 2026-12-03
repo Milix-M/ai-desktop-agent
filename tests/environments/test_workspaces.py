@@ -143,7 +143,7 @@ def test_new_desktops_get_distinct_homes_and_delete_only_the_selected_one(tmp_pa
     mounts = [docker.containers.get(v.vnc_host).attrs["Mounts"] for v in (a, b)]
     assert mounts[0][0]["Name"] != mounts[1][0]["Name"]
     assert all(m[0]["Destination"] == HOME for m in mounts)
-    home = pool._load_state(a.id)["home_volume"]
+    home = pool.metadata.get(a.id)["home_volume"]
     pool.remove_vm(a.id)
     assert home not in docker.volumes.items and len(docker.volumes.items) == 1
 
@@ -152,14 +152,14 @@ def test_volume_deletion_failure_preserves_metadata_for_retry(tmp_path, monkeypa
     docker = _FakeDocker()
     pool = VmPool(client=docker, state_file=tmp_path / "state.json")
     created = pool.create_vm(kind="container")
-    volume = docker.volumes.get(pool._load_state(created.id)["home_volume"])
+    volume = docker.volumes.get(pool.metadata.get(created.id)["home_volume"])
     remove = volume.remove
     monkeypatch.setattr(volume, "remove", Mock(side_effect=RuntimeError("in use")))
     with pytest.raises(DockerUnavailableError):
         pool.remove_vm(created.id)
-    assert pool._load_state(created.id) is not None
+    assert pool.metadata.get(created.id) is not None
     monkeypatch.setattr(volume, "remove", remove)
-    assert pool.remove_vm(created.id) and pool._load_state(created.id) is None
+    assert pool.remove_vm(created.id) and pool.metadata.get(created.id) is None
 
 
 def test_failed_preparation_restarts_original_containers_and_keeps_their_backup(tmp_path):

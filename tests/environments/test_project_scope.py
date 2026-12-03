@@ -140,13 +140,13 @@ def test_legacy_vm_requires_saved_allocation_and_backend_network(tmp_path, monke
 
     docker = _FakeDocker()
     pool = VmPool(client=docker, state_file=tmp_path / "state.json")
-    monkeypatch.setattr(pool, "_backend_network", lambda docker: "mine_default")
+    monkeypatch.setattr(pool.discovery, "backend_network", lambda docker: "mine_default")
     legacy = _FakeContainer("old-desktop", labels={LABEL_VM_ID: "desk-legacy"})
     legacy.attrs["Config"]["Labels"].pop(LABEL_PROJECT)
     legacy.attrs["NetworkSettings"] = {"Networks": {"mine_default": {}}}
     docker.containers.items.append(legacy)
     assert pool.get_vm("desk-legacy") is None
-    pool._save_state("desk-legacy", {"name": "旧環境"})
+    pool.metadata.save("desk-legacy", {"name": "旧環境"})
     assert pool.get_vm("desk-legacy").name == "旧環境"
     legacy.attrs["NetworkSettings"]["Networks"] = {"other_default": {}}
     assert pool.get_vm("desk-legacy") is None

@@ -56,7 +56,7 @@ async def test_concurrent_creators_still_enforce_the_shared_limit(slow_creation,
     second = None
     try:
         assert await asyncio.to_thread(entered.wait, 2)
-        another_pool = VmPool(client=client, state_file=pool._state_file)
+        another_pool = VmPool(client=client, state_file=pool.metadata.path)
         second = asyncio.create_task(run_vm_call(another_pool.create_vm))
         await asyncio.sleep(0.05)
         assert not second.done()
@@ -99,7 +99,7 @@ async def test_delete_waits_for_creation_or_its_cleanup(slow_creation, monkeypat
         if deletion is not None:
             assert await deletion is (not copy_fails)
     assert pool.get_vm(identifiers[0]) is None
-    assert pool._load_state(identifiers[0]) is None
+    assert pool.metadata.get(identifiers[0]) is None
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

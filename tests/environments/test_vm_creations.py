@@ -475,12 +475,12 @@ async def test_restart_reclaims_interrupted_scheduled_qemu_copy(managed, monkeyp
         with pytest.raises(BackendExit):
             pool.create_vm(kind="qemu", vm_id=saved.vm_id, schedule_receipt=saved.id)
 
-    partial = pool._overlay_directory() / saved.vm_id / "disk.qcow2"
+    partial = pool.paths.overlay_directory() / saved.vm_id / "disk.qcow2"
     partial.write_bytes(b"unfinished copy")
     await service.start()
     assert (await service.get(saved.id)).state == "failed"
     assert client.containers.items[-1].removed
-    assert pool._load_state(saved.vm_id) is None
+    assert pool.metadata.get(saved.vm_id) is None
     assert not partial.parent.exists()
 
 
@@ -488,24 +488,24 @@ async def test_restart_reclaims_interrupted_scheduled_qemu_copy(managed, monkeyp
 async def test_successful_guest_launch_needs_no_second_allocation_write(
     managed, monkeypatch, tmp_path, kind
 ):
-    from ai_desktop_agent.server import vm_pool
+    from ai_desktop_agent.server import vm_metadata
 
     service, pool, client = managed
     iso = tmp_path / "android.iso"
     iso.write_bytes(b"iso")
     monkeypatch.setenv("ANDROID_ISO_HOST", str(iso))
     monkeypatch.setenv("ANDROID_IMAGE_REF", "test-android-image")
-    save = vm_pool.atomic_json
+    save = vm_metadata.atomic_json
 
     def storage_unavailable_after_launch(path, data):
-        if path == pool._state_file and client.containers.items:
+        if path == pool.metadata.path and client.containers.items:
             raise StorageError("allocation file unavailable after launch")
         return save(path, data)
 
-    monkeypatch.setattr(vm_pool, "atomic_json", storage_unavailable_after_launch)
+    monkeypatch.setattr(vm_metadata, "atomic_json", storage_unavailable_after_launch)
     job = await terminal(service, kind=kind)
     assert job.state == "succeeded", job.error
-    state = pool._load_state(job.vm_id)
+    state = pool.metadata.get(job.vm_id)
     assert state["name"] == job.name
     assert pool.get_vm(job.vm_id).vnc_host == job.result.vnc_host
     if kind == "android":

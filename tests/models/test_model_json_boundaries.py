@@ -4,8 +4,8 @@ import json
 
 import pytest
 
+from ai_desktop_agent.agent.llm import response_parsing
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
-from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
 from ai_desktop_agent.agent.state import AgentState, Goal, Subtask
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
@@ -29,7 +29,7 @@ WRAPPERS = ["{}", "```json\n{}\n```", "```\n{}", "結果: {} です"]
 )
 def test_repeated_keys_are_rejected_at_every_depth_and_through_text_fallback(content, wrapper):
     with pytest.raises(ValueError):
-        OpenAICompatProvider._parse_json(wrapper.format(content))
+        response_parsing.parse_json(wrapper.format(content))
 
 
 @pytest.mark.parametrize("wrapper", WRAPPERS)
@@ -47,13 +47,13 @@ def test_repeated_keys_are_rejected_at_every_depth_and_through_text_fallback(con
 )
 def test_nested_objects_cannot_be_extracted_from_nonobject_or_broken_json_roots(content, wrapper):
     with pytest.raises(ValueError):
-        OpenAICompatProvider._parse_json(wrapper.format(content))
+        response_parsing.parse_json(wrapper.format(content))
 
 
 @pytest.mark.parametrize("wrapper", WRAPPERS)
 def test_unique_objects_retain_nested_values_and_identical_keys_in_separate_objects(wrapper):
     value = {"success": False, "first": {"id": 1}, "second": {"id": 2}, "items": [{}]}
-    assert OpenAICompatProvider._parse_json(wrapper.format(json.dumps(value))) == value
+    assert response_parsing.parse_json(wrapper.format(json.dumps(value))) == value
 
 
 @pytest.fixture

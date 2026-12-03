@@ -78,7 +78,7 @@ def test_prepare_cli_waits_for_commit_and_restores_a_paused_desktop_on_failure(
             cli.main()
         assert source.status == "paused"
     assert not source.removed
-    metadata = upgrade.pool._load_state("desktop")
+    metadata = upgrade.pool.metadata.get("desktop")
     assert upgrade.backups.verified(metadata["last_home_backup"])[1]["source_id"] == source.id
 
 

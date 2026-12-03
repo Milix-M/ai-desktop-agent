@@ -41,7 +41,7 @@ def test_legacy_migration_keeps_the_container_and_remains_discoverable_after_rec
     guest.attrs["Config"]["Labels"].pop(LABEL_PROJECT)
     docker.containers.items.append(guest)
     old.connect(guest)
-    pool._save_state("desk-old", {"name": "保存した作業環境"})
+    pool.metadata.save("desk-old", {"name": "保存した作業環境"})
     pool.prepare_vm("desk-old")
     private = next(iter(guest.attrs["NetworkSettings"]["Networks"]))
     assert private != "ai-desktop-agent_default"
@@ -85,7 +85,7 @@ def test_failed_detachment_preserves_discovery_and_can_be_retried(tmp_path, monk
     docker.containers.items.append(guest)
     old = docker.networks.get("ai-desktop-agent_default")
     old.connect(guest)
-    pool._save_state("desk-old", {"name": "保存した環境"})
+    pool.metadata.save("desk-old", {"name": "保存した環境"})
     original = old.disconnect
     monkeypatch.setattr(old, "disconnect", Mock(side_effect=RuntimeError("Docker disconnected")))
     with pytest.raises(DockerUnavailableError):
@@ -170,7 +170,7 @@ def test_failed_container_creation_releases_the_new_bridge(tmp_path, monkeypatch
     with pytest.raises(RuntimeError):
         pool.create_vm(kind="container")
     assert set(docker.networks.items) == {"ai-desktop-agent_default"}
-    assert pool._load_all_states() == {}
+    assert pool.metadata.load_all() == {}
 
 
 def test_failed_creation_cleanup_keeps_metadata_until_bridge_removal_succeeds(
@@ -186,13 +186,13 @@ def test_failed_creation_cleanup_keeps_metadata_until_bridge_removal_succeeds(
     )
     with pytest.raises(RuntimeError, match="image unavailable"):
         pool.create_vm(kind="container")
-    states = pool._load_all_states()
+    states = pool.metadata.load_all()
     assert len(states) == 1
     vm_id = next(iter(states))
     monkeypatch.setattr(EnvironmentNetworks, "remove", original)
     assert pool.remove_vm(vm_id)
     assert set(docker.networks.items) == {"ai-desktop-agent_default"}
-    assert pool._load_all_states() == {}
+    assert pool.metadata.load_all() == {}
 
 
 def test_failed_network_deletion_keeps_metadata_so_cleanup_can_be_retried(tmp_path, monkeypatch):
@@ -204,10 +204,10 @@ def test_failed_network_deletion_keeps_metadata_so_cleanup_can_be_retried(tmp_pa
     monkeypatch.setattr(network, "remove", Mock(side_effect=RuntimeError("Docker unavailable")))
     with pytest.raises(DockerUnavailableError):
         pool.remove_vm(created.id)
-    assert pool._load_state(created.id) is not None
+    assert pool.metadata.get(created.id) is not None
     monkeypatch.setattr(network, "remove", original)
     assert pool.remove_vm(created.id)
-    assert name not in docker.networks.items and pool._load_state(created.id) is None
+    assert name not in docker.networks.items and pool.metadata.get(created.id) is None
 
 
 @pytest.mark.parametrize("value", ["0.0.0.0", "::", "127.0.0.1", "invalid"])

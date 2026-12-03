@@ -23,18 +23,21 @@ from pathlib import Path
 from unittest.mock import patch
 import docker
 from requests.exceptions import ReadTimeout
-from ai_desktop_agent.server.vm_pool import VmPool,COMPOSE_SERVICE_LABEL
+from ai_desktop_agent.server.vm_pool import VmPool
+from ai_desktop_agent.server.vm_discovery import VmDiscovery, COMPOSE_SERVICE_LABEL
 
 mode,expected,image_b,repository=sys.argv[1:]
 client=docker.from_env(timeout=15)
 attempts=[]
 accepted=[]
-class ProbePool(VmPool):
-    def _fixed_containers(self,client,service):
-        found=super()._fixed_containers(client,service)
+class ProbeDiscovery(VmDiscovery):
+    def fixed_containers(self,client,service):
+        found=super().fixed_containers(client,service)
         if mode=='shadow':
             found.sort(key=lambda c:c.name.endswith('manual-shadow'),reverse=True)
         return found
+
+class ProbePool(VmPool):
     def _desktop_image_ref(self,client):
         if mode=='lookup-failure':
             listing=type(client.containers).list
@@ -51,6 +54,7 @@ class ProbePool(VmPool):
         return selected
 
 pool=ProbePool(client=client,state_file='/tmp/image-probe/vms.json')
+pool.discovery = ProbeDiscovery(pool.metadata)
 visible=pool.get_vm('desktop')
 run=type(client.containers).run
 def launch(collection,image,*args,**kwargs):

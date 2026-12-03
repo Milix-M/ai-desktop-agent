@@ -111,7 +111,9 @@ def test_workspace_transaction_keeps_its_connection_through_rollback_then_closes
 def test_workspace_constructor_failure_closes_its_new_pool(connection, tmp_path, monkeypatch):
     pool, client = connection
     monkeypatch.setattr(workspace_migration, "VmPool", lambda: pool)
-    monkeypatch.setattr(pool, "_project_name", Mock(side_effect=RuntimeError("inspect failed")))
+    monkeypatch.setattr(
+        pool.discovery, "project_name", Mock(side_effect=RuntimeError("inspect failed"))
+    )
     with pytest.raises(RuntimeError, match="inspect failed"):
         workspace_migration.WorkspaceUpgrade(root=tmp_path)
     client.close.assert_called_once()

@@ -340,7 +340,7 @@ class TestTokenPersistence:
         from ai_desktop_agent.vm.fake import FakeDisplayBackend
 
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI",
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI",
             autospec=True,
         ):
             from ai_desktop_agent.agent.llm.openai_compat_provider import (

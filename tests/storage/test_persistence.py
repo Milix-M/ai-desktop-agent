@@ -49,7 +49,7 @@ def test_vm_updates_from_multiple_pool_instances_do_not_lose_allocations(tmp_pat
     path = tmp_path / "vms.json"
 
     def save(index):
-        VmPool(state_file=path)._save_state(f"desk-{index}", {"vnc_port": 5910 + index})
+        VmPool(state_file=path).metadata.save(f"desk-{index}", {"vnc_port": 5910 + index})
 
     with ThreadPoolExecutor(max_workers=8) as workers:
         list(workers.map(save, range(40)))
@@ -63,7 +63,7 @@ def test_corrupt_vm_metadata_is_reported_without_overwriting_it(tmp_path, data):
     path.write_text(data)
     pool = VmPool(client=_FakeDocker(), state_file=path)
     with pytest.raises(StorageError):
-        pool._save_state("vm-new", {"name": "new"})
+        pool.metadata.save("vm-new", {"name": "new"})
     assert path.read_text() == data
     with pytest.raises(StorageError):
         pool.list_vms()

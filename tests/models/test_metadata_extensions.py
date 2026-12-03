@@ -122,7 +122,7 @@ def test_valid_unicode_and_finite_extension_values_remain_readable_across_metada
     client = _FakeDocker()
     pool = VmPool(client=client, state_file=state)
     pool.list_vms()
-    pool._save_state("desk-owned", {"name": "retained"})
+    pool.metadata.save("desk-owned", {"name": "retained"})
     assert json.loads(state.read_text())["desk-owned"]["future_extension"] == extra
     backups = HomeBackups(tmp_path / "backups", "my-project")
     name = backups.capture(source_for(archive_bytes()), "desktop")

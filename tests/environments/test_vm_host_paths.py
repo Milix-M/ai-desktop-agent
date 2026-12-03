@@ -133,10 +133,10 @@ async def test_unknown_host_sources_stop_before_a_copy_and_keep_cleanup_retryabl
     assert response.status_code == 503, response.text
     assert client.containers.runs == []
     if failure == "lookup":
-        [vm_id] = json.loads(pool._state_file.read_text())
+        [vm_id] = json.loads(pool.metadata.path.read_text())
         client.containers.get = lookup
         assert pool.remove_vm(vm_id)
-    assert json.loads(pool._state_file.read_text()) == {}
+    assert json.loads(pool.metadata.path.read_text()) == {}
     assert set(client.networks.items) == {"ai-desktop-agent_default"}
 
 
@@ -186,7 +186,7 @@ def test_legacy_repository_inference_requires_a_matching_standard_bind_layout(
     pool, client = environment
     root = tmp_path / "repository"
     client.backend.attrs["Mounts"] = [mount(root / suffix, destination)]
-    assert pool._host_repo_dir() == str(root)
+    assert pool.paths.host_repo_dir() == str(root)
 
 
 @pytest.mark.parametrize(
@@ -202,7 +202,7 @@ def test_a_repository_is_not_guessed_from_an_unrelated_or_non_bind_source(enviro
     pool, client = environment
     client.backend.attrs["Mounts"] = mounts
     with pytest.raises(DockerUnavailableError):
-        pool._host_repo_dir()
+        pool.paths.host_repo_dir()
 
 
 def test_default_local_disk_storage_and_cleanup_share_the_same_directory(environment, tmp_path):
@@ -296,7 +296,7 @@ async def test_missing_optional_android_media_remains_a_user_configuration_error
     assert response.status_code == 400, response.text
     assert "Android ISO" in response.json()["detail"]
     assert client.containers.runs == []
-    assert json.loads(pool._state_file.read_text()) == {}
+    assert json.loads(pool.metadata.path.read_text()) == {}
 
 
 def test_an_iso_in_the_backend_without_a_host_mount_cannot_be_guessed(environment, monkeypatch):

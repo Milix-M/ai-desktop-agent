@@ -11,6 +11,7 @@ from openai import AuthenticationError
 from PIL import Image
 
 from ai_desktop_agent.actions.primitives import Action, ActionType
+from ai_desktop_agent.agent.llm import response_parsing
 from ai_desktop_agent.agent.llm.factory import create_llm_provider, validate_llm_configuration
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
 from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
@@ -131,7 +132,7 @@ class TestOpenAICompatProvider:
     )
     def test_ambiguous_shortcuts_are_rejected(self, provider, key):
         with pytest.raises(ValueError):
-            provider._parse_action({"action_type": "key_press", "params": {"key": key}})
+            response_parsing.parse_action({"action_type": "key_press", "params": {"key": key}})
 
     def test_literal_plus_and_manual_input_are_preserved(self, provider):
         for action_type, params in (
@@ -139,7 +140,9 @@ class TestOpenAICompatProvider:
             (ActionType.REQUEST_USER_INPUT, {"reason": "Ctrl+S"}),
             (ActionType.TYPE, {"text": "Ctrl+S"}),
         ):
-            parsed = provider._parse_action({"action_type": action_type.value, "params": params})
+            parsed = response_parsing.parse_action(
+                {"action_type": action_type.value, "params": params}
+            )
             assert parsed == Action(action_type, params)
 
     @pytest.mark.parametrize(
@@ -443,18 +446,18 @@ class TestOpenAICompatProvider:
     # ── JSON パース ──────────────────────────────────
 
     def test_parse_json_plain(self, provider):
-        assert provider._parse_json('{"key": "value"}') == {"key": "value"}
+        assert response_parsing.parse_json('{"key": "value"}') == {"key": "value"}
 
     def test_parse_json_code_block(self, provider):
-        assert provider._parse_json('```json\n{"key": "value"}\n```') == {"key": "value"}
+        assert response_parsing.parse_json('```json\n{"key": "value"}\n```') == {"key": "value"}
 
     def test_parse_json_no_lang(self, provider):
-        assert provider._parse_json('```\n{"key": "value"}\n```') == {"key": "value"}
+        assert response_parsing.parse_json('```\n{"key": "value"}\n```') == {"key": "value"}
 
     # ── 履歴フォーマット ────────────────────────────
 
     def test_format_empty(self, provider):
-        assert "履歴なし" in provider._format_action_history([])
+        assert "履歴なし" in response_parsing.format_action_history([])
 
     def test_format_with_actions(self, provider):
         history = [
@@ -468,7 +471,7 @@ class TestOpenAICompatProvider:
                 error_message="timeout",
             ),
         ]
-        text = provider._format_action_history(history)
+        text = response_parsing.format_action_history(history)
         assert "✓" in text
         assert "✗" in text
         assert "mouse_move" in text
@@ -574,29 +577,29 @@ class TestOpenAICompatProvider:
     def test_parse_json_with_surrounding_text(self, provider):
         """説明文混じりの応答からJSONを抽出できる。"""
         text = '了解です。```json\n{"key": "value"}\n```\n以上です。'
-        assert provider._parse_json(text) == {"key": "value"}
-        assert provider._parse_json('結果: {"a": 1} です') == {"a": 1}
+        assert response_parsing.parse_json(text) == {"key": "value"}
+        assert response_parsing.parse_json('結果: {"a": 1} です') == {"a": 1}
 
     def test_parse_json_invalid_raises(self, provider):
         """JSONが一切ない応答は例外になる。"""
         import json as _json
 
         with pytest.raises((_json.JSONDecodeError, ValueError)):
-            provider._parse_json("これはJSONではありません")
+            response_parsing.parse_json("これはJSONではありません")
 
     def test_parse_json_array_raises_retryable(self, provider):
         """オブジェクトを含まないトップレベル配列は再試行可能なJSONDecodeErrorになる。"""
         import json as _json
 
         with pytest.raises(_json.JSONDecodeError):
-            provider._parse_json("[1, 2, 3]")
+            response_parsing.parse_json("[1, 2, 3]")
 
     def test_parse_json_object_in_array_requires_a_new_model_response(self, provider):
         """配列の文脈を捨てて操作オブジェクトだけを受理しない。"""
         import json as _json
 
         with pytest.raises(_json.JSONDecodeError):
-            provider._parse_json('[{"action_type": "wait"}]')
+            response_parsing.parse_json('[{"action_type": "wait"}]')
 
     # ── screenshot 除外（無駄ループ防止） ───────────────
 
@@ -604,11 +607,8 @@ class TestOpenAICompatProvider:
         """LLMの選択肢に screenshot を出さない（毎ターン自動撮影のため）。"""
         import json as _json
 
-        from ai_desktop_agent.agent.llm.openai_compat_provider import (
-            _ACTION_TYPES,
-            _SCHEMA_ACTION,
-            _SYSTEM_PROMPT,
-        )
+        from ai_desktop_agent.agent.llm.prompts import _SYSTEM_PROMPT
+        from ai_desktop_agent.agent.llm.response_schemas import _ACTION_TYPES, _SCHEMA_ACTION
 
         assert "screenshot" not in _ACTION_TYPES
         assert "screenshot" not in _SYSTEM_PROMPT
@@ -647,7 +647,7 @@ class TestOpenAICompatProvider:
     async def test_client_has_timeout(self):
         """APIクライアントにタイムアウトが設定される（無限ハング防止）。"""
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI",
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI",
             autospec=True,
         ) as mock_client:
             from ai_desktop_agent.agent.llm.openai_compat_provider import (
@@ -697,7 +697,7 @@ class TestLLMProviderFactory:
         monkeypatch.setenv("LLM_PROVIDER", provider)
         monkeypatch.setenv("OPENAI_API_KEY", "example-test-key")
         monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
-        with patch("ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI") as sdk:
+        with patch("ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI") as sdk:
             validate_llm_configuration()
             sdk.assert_not_called()
 
@@ -791,7 +791,7 @@ class TestLLMProviderFactory:
 
     def test_opencode_with_api_key(self):
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI",
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI",
             autospec=True,
         ) as mock_client:
             p = create_llm_provider(provider="opencode", api_key="sk-opencode-test")
@@ -822,7 +822,7 @@ class TestLLMProviderFactory:
 
     def test_opencode_go_with_api_key(self):
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI",
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI",
             autospec=True,
         ) as mock_client:
             p = create_llm_provider(provider="opencode-go", api_key="sk-go-test")
@@ -839,7 +839,7 @@ class TestLLMProviderFactory:
 
     def test_opencode_sends_user_agent(self):
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI",
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI",
             autospec=True,
         ) as mock_client:
             create_llm_provider(provider="opencode", api_key="sk-test")
@@ -855,7 +855,7 @@ class TestLLMProviderFactory:
         monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
         monkeypatch.delenv("LLM_MODEL", raising=False)
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI", autospec=True
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI", autospec=True
         ) as client:
             p = create_llm_provider(provider="ollama")
         assert p.provider_name == "openai_compat"
@@ -869,7 +869,7 @@ class TestLLMProviderFactory:
         monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434/v1")
         monkeypatch.setenv("OLLAMA_API_KEY", "local-endpoint-key")
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI", autospec=True
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI", autospec=True
         ) as client:
             create_llm_provider()
             assert client.call_args.kwargs["base_url"] == "http://ollama:11434/v1"
@@ -899,24 +899,16 @@ class TestSanitizeParams:
 
     def test_junk_params_dropped(self):
         from ai_desktop_agent.actions.primitives import ActionType
-        from ai_desktop_agent.agent.llm.openai_compat_provider import (
-            OpenAICompatProvider,
-        )
 
-        out = OpenAICompatProvider._sanitize_params(
+        out = response_parsing.sanitize_params(
             ActionType.SUBTASK_COMPLETE, {"reasoning": "x", ", ": "y"}
         )
         assert out == {}
 
     def test_valid_params_kept(self):
         from ai_desktop_agent.actions.primitives import ActionType
-        from ai_desktop_agent.agent.llm.openai_compat_provider import (
-            OpenAICompatProvider,
-        )
 
-        out = OpenAICompatProvider._sanitize_params(
-            ActionType.LEFT_CLICK, {"x": 1, "y": 2, "junk": 3}
-        )
+        out = response_parsing.sanitize_params(ActionType.LEFT_CLICK, {"x": 1, "y": 2, "junk": 3})
         assert out == {"x": 1, "y": 2}
 
     @pytest.mark.asyncio
@@ -965,7 +957,7 @@ class TestTokenUsage:
         )
 
         with patch(
-            "ai_desktop_agent.agent.llm.openai_compat_provider.AsyncOpenAI",
+            "ai_desktop_agent.agent.llm.chat_transport.AsyncOpenAI",
             autospec=True,
         ):
             return OpenAICompatProvider(api_key="k")
@@ -1053,7 +1045,7 @@ class TestEmptyRetry:
 async def test_only_explicit_limit_sent_even_after_truncation(
     provider_retry_sleep, base_url, field, limit
 ):
-    from ai_desktop_agent.agent.llm.openai_compat_provider import _SCHEMA_DECOMPOSE
+    from ai_desktop_agent.agent.llm.response_schemas import _SCHEMA_DECOMPOSE
 
     provider = OpenAICompatProvider(
         model="gpt-6.2-sol", api_key="test-key", max_tokens=limit, base_url=base_url

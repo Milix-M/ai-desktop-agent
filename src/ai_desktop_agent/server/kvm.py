@@ -60,7 +60,7 @@ def is_kvm_available(client: Any | None = None) -> bool:
                 client.ping()
             except Exception:
                 return False
-        candidates = VmPool(client=client)._fixed_containers(client, BASE_VM_SERVICE)
+        candidates = VmPool(client=client).discovery.fixed_containers(client, BASE_VM_SERVICE)
         return any(
             any(
                 device.get("PathOnHost") == KVM_DEVICE

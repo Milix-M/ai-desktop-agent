@@ -29,7 +29,7 @@ class WorkspaceUpgrade:
         self.pool = VmPool() if pool is None else pool
         try:
             self.client = self.pool._docker()
-            self.project = self.pool._project_name(self.client)
+            self.project = self.pool.discovery.project_name(self.client)
             self.backend = backend or self.client.containers.get(socket.gethostname())
             if self.pool._labels(self.backend).get("com.docker.compose.project") != self.project:
                 raise DockerUnavailableError("更新処理の所属プロジェクトを確認できません")
@@ -85,10 +85,10 @@ class WorkspaceUpgrade:
 
     def prepare(self, profile):
         service = "desktop" if profile == "container" else "vm"
-        sources = self.pool._fixed_containers(self.client, service)
+        sources = self.pool.discovery.fixed_containers(self.client, service)
         if len(sources) > 1:
             raise DockerUnavailableError("更新する固定デスクトップを1つに絞れません")
-        for backend in self.pool._fixed_containers(self.client, "backend"):
+        for backend in self.pool.discovery.fixed_containers(self.client, "backend"):
             if (
                 backend.id != self.backend.id
                 and self.pool._labels(backend).get("com.docker.compose.oneoff", "false").lower()
@@ -105,7 +105,7 @@ class WorkspaceUpgrade:
             if not self.volumes.mounted(source, "desktop"):
                 volume = self.volumes.ensure("desktop", seed_source=source.id)
                 self.backups.seed(self.volumes, volume, name)
-            self.pool._save_state(
+            self.pool.metadata.save(
                 "desktop",
                 {"home_volume": self.volumes.name_for("desktop"), "last_home_backup": name},
             )
@@ -133,7 +133,7 @@ class WorkspaceUpgrade:
         allowed = {
             c.id
             for service in (vm_id, "backend")
-            for c in self.pool._fixed_containers(self.client, service)
+            for c in self.pool.discovery.fixed_containers(self.client, service)
             if self.pool._labels(c).get("com.docker.compose.oneoff", "false").lower() != "true"
         }
         if any(c.id not in allowed for c in members):

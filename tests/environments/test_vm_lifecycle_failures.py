@@ -107,7 +107,7 @@ def test_preparing_a_missing_environment_does_not_allocate_storage_or_networks(e
     before = set(client.networks.items)
     assert pool.prepare_vm("desk-missing") is None
     assert set(client.networks.items) == before
-    assert not pool._state_file.exists()
+    assert not pool.metadata.path.exists()
 
 
 @pytest.mark.parametrize("allocation", ["container", "ledger"])
@@ -117,14 +117,14 @@ def test_a_requested_creation_id_cannot_replace_an_existing_allocation(environme
     if allocation == "container":
         target = add(vm_id)
     else:
-        pool._save_state(vm_id, {"name": "preserve allocation"})
-    before = pool._state_file.read_bytes() if pool._state_file.exists() else None
+        pool.metadata.save(vm_id, {"name": "preserve allocation"})
+    before = pool.metadata.path.read_bytes() if pool.metadata.path.exists() else None
     with pytest.raises(ValueError):
         pool.create_vm(kind="container", vm_id=vm_id)
     assert client.containers.runs == []
     if allocation == "container":
         assert not target.removed
-    after = pool._state_file.read_bytes() if pool._state_file.exists() else None
+    after = pool.metadata.path.read_bytes() if pool.metadata.path.exists() else None
     assert before == after
 
 
@@ -164,4 +164,4 @@ def test_missing_instance_cannot_return_stale_connection_metadata(environment):
     assert pool.get_instance("desk-missing") is None
     assert pool.instance_id("desk-missing") is None
     assert client.containers.runs == []
-    assert not pool._state_file.exists()
+    assert not pool.metadata.path.exists()

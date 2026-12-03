@@ -10,7 +10,7 @@ import pytest
 from openai import APIStatusError
 
 from ai_desktop_agent.agent.budget import ExecutionLimits
-from ai_desktop_agent.agent.llm import openai_compat_provider as module
+from ai_desktop_agent.agent.llm import chat_transport as module
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.server.store import TaskStore
 from ai_desktop_agent.vm.fake import FakeDisplayBackend

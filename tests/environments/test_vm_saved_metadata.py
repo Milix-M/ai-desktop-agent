@@ -64,7 +64,7 @@ def test_bad_saved_fields_cannot_escape_into_discovery_or_be_overwritten(tmp_pat
     with pytest.raises(StorageError):
         pool.list_vms()
     with pytest.raises(StorageError):
-        pool._save_state("desk-new", {"name": "new"})
+        pool.metadata.save("desk-new", {"name": "new"})
     assert path.read_text() == damaged and client.containers.runs == []
 
 
@@ -118,8 +118,8 @@ def test_partial_legacy_allocations_and_future_fields_remain_readable(tmp_path):
     }
     path.write_text(json.dumps(original))
     pool = VmPool(client=_FakeDocker(), state_file=path)
-    assert pool._load_all_states() == original
-    pool._save_state("desk-new", {"name": "new"})
+    assert pool.metadata.load_all() == original
+    pool.metadata.save("desk-new", {"name": "new"})
     current = json.loads(path.read_text())
     assert {key: current[key] for key in original} == original
     assert current["desk-new"]["name"] == "new"
@@ -131,7 +131,7 @@ def test_invalid_new_allocation_is_rejected_before_an_atomic_replace(tmp_path):
     path.write_text(original)
     pool = VmPool(client=_FakeDocker(), state_file=path)
     with pytest.raises(StorageError):
-        pool._save_state("desk-new", {"name": ["wrong type"]})
+        pool.metadata.save("desk-new", {"name": ["wrong type"]})
     assert path.read_text() == original
 
 

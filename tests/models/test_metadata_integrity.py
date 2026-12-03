@@ -69,7 +69,7 @@ def test_duplicate_vm_allocations_are_not_selected_or_overwritten(tmp_path, nest
     with pytest.raises(StorageError):
         pool.list_vms()
     with pytest.raises(StorageError):
-        pool._save_state("desk-new", {"name": "new"})
+        pool.metadata.save("desk-new", {"name": "new"})
     assert path.read_text() == damaged
 
 
@@ -147,7 +147,7 @@ def test_excessively_nested_metadata_is_reported_without_rewriting(tmp_path, rea
         pool = VmPool(client=_FakeDocker(), state_file=path)
 
         def operation():
-            pool._save_state("desk-new", {"name": "new"})
+            pool.metadata.save("desk-new", {"name": "new"})
     elif reader == "android":
         provisioner = AndroidProvisioner(state_file=path)
 

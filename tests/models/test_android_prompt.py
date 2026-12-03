@@ -3,11 +3,7 @@
 import pytest
 
 from ai_desktop_agent.agent.llm.mock import MockLLMProvider
-from ai_desktop_agent.agent.llm.openai_compat_provider import (
-    PLATFORM_ANDROID,
-    PLATFORM_LINUX,
-    _system_prompt,
-)
+from ai_desktop_agent.agent.llm.prompts import PLATFORM_ANDROID, PLATFORM_LINUX, _system_prompt
 from ai_desktop_agent.server.session import TaskSession
 from ai_desktop_agent.vm.fake import FakeDisplayBackend
 

@@ -137,8 +137,8 @@ def engine(tmp_path, monkeypatch):
         base_url=f"http://127.0.0.1:{upstream.server_port}", version="1.48", timeout=1
     )
     pool = VmPool(client=client, state_file=tmp_path / "vms.json")
-    pool._save_state("and-legacy", {"name": "旧環境"})
-    pool._save_state("and-away", {"name": "別ネットワーク"})
+    pool.metadata.save("and-legacy", {"name": "旧環境"})
+    pool.metadata.save("and-away", {"name": "別ネットワーク"})
     # This upstream models discovery reads; network mutations have separate integration tests.
     monkeypatch.setattr(pool, "isolate_environments", lambda: None)
     monkeypatch.setattr(backend_runtime, "get_pool", lambda: pool)
@@ -241,7 +241,7 @@ def test_creation_rollback_cleans_owned_helpers_without_inspecting_foreign_id_co
         raise RuntimeError("controlled actor failure")
     assert "broken-owned" not in records and "broken-other" in records
     assert "broken-other" not in state["inspected"]
-    assert pool._load_state("desk-broken") is None
+    assert pool.metadata.get("desk-broken") is None
 
 
 def workspace_helper(engine, name, project="mine", owner="missing-parent"):

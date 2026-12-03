@@ -10,57 +10,57 @@ Docker が使えない環境では DockerUnavailableError を送出する。
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
-import math
 import os
 import re
 import shutil
-import socket
-import time
 import uuid
 from contextlib import contextmanager
-from functools import wraps
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
-from ai_desktop_agent.server.desktop_resources import (  # noqa: E402
+from ai_desktop_agent.server.desktop_resources import (
     DesktopResources,
     desktop_runtime_from_env,
 )
-from ai_desktop_agent.server.docker_client import DockerClientOwner, docker_operation  # noqa: E402
-from ai_desktop_agent.server.docker_discovery import (  # noqa: E402
+from ai_desktop_agent.server.docker_client import DockerClientOwner, docker_operation
+from ai_desktop_agent.server.docker_discovery import (
     container_labels,
     refresh_existing,
 )
-from ai_desktop_agent.server.networks import (  # noqa: E402
+from ai_desktop_agent.server.networks import (
     LABEL_PROJECT,
     LABEL_VM_ID,
     EnvironmentNetworks,
 )
-from ai_desktop_agent.server.persistence import (  # noqa: E402
-    StorageError,
-    atomic_json,
-    metadata_lock,
-    unique_json_object,
+from ai_desktop_agent.server.readiness import is_ready
+from ai_desktop_agent.server.vm_control import DockerUnavailableError
+from ai_desktop_agent.server.vm_discovery import (
+    COMPOSE_SERVICE_LABEL,
+    VmDiscovery,
+    _discovery_operation,
 )
-from ai_desktop_agent.server.readiness import is_ready  # noqa: E402
-from ai_desktop_agent.server.vm_control import DockerUnavailableError  # noqa: E402
-from ai_desktop_agent.server.vm_locks import (  # noqa: E402
+from ai_desktop_agent.server.vm_host_paths import (
+    OVERLAYS_DIR,
+    VmHostPaths,
+    _MissingResourceMountError,
+)
+from ai_desktop_agent.server.vm_locks import (
     environment_lock,
     serialize_creation,
     serialize_environment,
 )
-from ai_desktop_agent.server.workspaces import HOME, WorkspaceVolumes, identifier  # noqa: E402
-from ai_desktop_agent.validation import validate_text  # noqa: E402
+from ai_desktop_agent.server.vm_metadata import VmMetadata
+from ai_desktop_agent.server.workspaces import HOME, WorkspaceVolumes, identifier
+from ai_desktop_agent.validation import validate_text
+
+logger = logging.getLogger(__name__)
 
 LABEL_SCHEDULE_RECEIPT = "ai-desktop-agent.schedule-creation"
 LABEL_WS_FOR = "ai-desktop-agent.ws-for"
 LABEL_DISK_COPY = "ai-desktop-agent.disk-copy-for"
 LABEL_KIND = "ai-desktop-agent.kind"
-COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
+
 
 KIND_QEMU = "qemu"
 KIND_CONTAINER = "container"
@@ -79,28 +79,9 @@ FIXED_RELAY_SERVICE = {
     DESKTOP_SERVICE: "websockify-desktop",
     ANDROID_SERVICE: "websockify-android",
 }
-OVERLAYS_DIR = "/vm/overlays"  # backendコンテナ内のマウント先
+
 BASE_IMAGE_IN_VM = "/vm/desktop.qcow2"  # vmコンテナ内から見たbase
 MAX_VMS = 8
-
-
-class _MissingResourceMountError(DockerUnavailableError):
-    """No bind was configured; optional Android media can be genuinely absent."""
-
-
-def _discovery_operation(function):
-    @wraps(function)
-    def guarded(*args, **kwargs):
-        try:
-            return function(*args, **kwargs)
-        except (DockerUnavailableError, StorageError):
-            raise
-        except Exception as error:
-            raise DockerUnavailableError(
-                "作業環境を確認できません。Dockerの状態と権限を確認してください"
-            ) from error
-
-    return guarded
 
 
 @dataclasses.dataclass
@@ -145,8 +126,9 @@ class VmPool(DockerClientOwner):
     ) -> None:
         super().__init__(client)
         base = os.environ.get("DATA_DIR", "./data")
-        self._state_file = Path(state_file or Path(base) / "vms.json")
-        self._overlays_dir = overlays_dir
+        self.metadata = VmMetadata(Path(state_file or Path(base) / "vms.json"))
+        self.paths = VmHostPaths(self._docker, overlays_dir)
+        self.discovery = VmDiscovery(self.metadata)
 
     # ── 一覧・取得 ──────────────────────────────────
 
@@ -186,22 +168,22 @@ class VmPool(DockerClientOwner):
     @serialize_environment
     def prepare_vm(self, vm_id: str) -> None:
         identifier(vm_id)
-        state = self._load_state(vm_id) or {}
+        state = self.metadata.get(vm_id) or {}
         docker = self._docker()
-        networks = EnvironmentNetworks(docker, self._project_name(docker))
+        networks = EnvironmentNetworks(docker, self.discovery.project_name(docker))
         target = self._primary_container(vm_id, docker)
         if target is None:
             return
         network = networks.ensure(vm_id, target)
         if state.get("isolated_network") != network.name:
             # Keep legacy environments discoverable even if a later migration step fails.
-            self._save_state(vm_id, {**state, "isolated_network": network.name})
+            self.metadata.save(vm_id, {**state, "isolated_network": network.name})
         networks.isolate(vm_id, target)
 
     def _primary_container(self, vm_id: str, docker: Any):
         targets = self._lifecycle_targets(vm_id, docker, include_relay=False)
         if vm_id in (BASE_VM_SERVICE, DESKTOP_SERVICE, ANDROID_SERVICE):
-            return self._pick_fixed(targets, vm_id)
+            return self.discovery.pick_fixed(targets, vm_id)
         if len(targets) > 1:
             raise DockerUnavailableError(f"同じ環境IDの本体が複数あります: {vm_id}")
         return targets[0] if targets else None
@@ -212,102 +194,13 @@ class VmPool(DockerClientOwner):
         docker = self._docker()
         targets = []
         for service in FIXED_RELAY_SERVICE.values():
-            targets.extend(self._fixed_containers(docker, service))
+            targets.extend(self.discovery.fixed_containers(docker, service))
         targets.extend(
-            c for c in self._dynamic_containers(docker) if LABEL_WS_FOR in self._labels(c)
+            c for c in self.discovery.dynamic_containers(docker) if LABEL_WS_FOR in self._labels(c)
         )
         for container in targets:
             container.remove(force=True)
             logger.info("旧画面配信の中継を削除: %s", container.name)
-
-    def _project_name(self, docker: Any) -> str:
-        project = os.environ.get("COMPOSE_PROJECT_NAME")
-        if not project:
-            try:
-                backend = docker.containers.get(socket.gethostname())
-                project = self._labels(backend).get("com.docker.compose.project")
-            except Exception:
-                pass
-        return project or "ai-desktop-agent"
-
-    @_discovery_operation
-    def _fixed_containers(self, docker: Any, service: str) -> list[Any]:
-        """Find fixed services only in this backend's Compose project."""
-        project = self._project_name(docker)
-        candidates = docker.containers.list(
-            all=True,
-            filters={
-                "label": [
-                    f"{COMPOSE_SERVICE_LABEL}={service}",
-                    f"com.docker.compose.project={project}",
-                ]
-            },
-            sparse=True,
-        )
-        owned = (
-            c for c in candidates if self._labels(c).get("com.docker.compose.project") == project
-        )
-        return [
-            c
-            for c in refresh_existing(owned)
-            if self._labels(c).get("com.docker.compose.project") == project
-        ]
-
-    @_discovery_operation
-    def _dynamic_containers(self, docker: Any, vm_id: str | None = None) -> list[Any]:
-        label = LABEL_VM_ID if vm_id is None else f"{LABEL_VM_ID}={vm_id}"
-        candidates = docker.containers.list(all=True, filters={"label": label}, sparse=True)
-        project = self._project_name(docker)
-        states = self._load_all_states()
-        network = self._backend_network(docker)
-
-        def owned(container):
-            labels = self._labels(container)
-            owner = labels.get(LABEL_PROJECT)
-            if owner is not None:
-                return owner == project
-            # Legacy containers have no owner label. Require this store's allocation
-            # AND this backend's network; a shared Docker daemon alone proves nothing.
-            nets = (container.attrs.get("NetworkSettings") or {}).get("Networks") or {}
-            if labels.get(LABEL_VM_ID) in states and network and network in nets:
-                return True
-            vm_key = labels.get(LABEL_VM_ID, "")
-            isolated = (states.get(vm_key) or {}).get("isolated_network")
-            manager = EnvironmentNetworks(docker, project)
-            return bool(
-                isolated
-                and isolated in nets
-                and isolated == manager.name_for(vm_key)
-                and manager.owned(docker.networks.get(isolated), vm_key)
-            )
-
-        # Network membership is mutable: verify legacy ownership again after inspection.
-        candidates = (container for container in candidates if owned(container))
-        return [container for container in refresh_existing(candidates) if owned(container)]
-
-    @staticmethod
-    def _pick_fixed(candidates: list, service: str) -> Any | None:
-        """固定サービスのコンテナを1つ選ぶ。
-
-        同一ラベルを持つ手動コンテナが混ざると影武者になる
-        （例: android-nowiz が android を乗っ取り、VNC接続先が到達不能に）。
-        Compose命名（<project>-<service>-Nと旧形式の区切り_）を優先し、
-        なければ先頭を返す。
-        """
-        if not candidates:
-            return None
-        for c in candidates:
-            project = VmPool._labels(c).get("com.docker.compose.project", "ai-desktop-agent")
-            name = getattr(c, "name", "")
-            for separator in ("-", "_"):
-                prefix = f"{project}{separator}{service}{separator}"
-                if (
-                    name.startswith(prefix)
-                    and name[len(prefix) :].isascii()
-                    and name[len(prefix) :].isdigit()
-                ):
-                    return c
-        return candidates[0]
 
     @docker_operation
     def list_vms(self) -> list[VmInfo]:
@@ -327,7 +220,7 @@ class VmPool(DockerClientOwner):
                     found[service] = info
 
         # 動的VM
-        dynamic = self._dynamic_containers(docker)
+        dynamic = self.discovery.dynamic_containers(docker)
         for c in dynamic:
             if LABEL_WS_FOR in self._labels(c) or LABEL_DISK_COPY in self._labels(c):
                 continue
@@ -419,7 +312,7 @@ class VmPool(DockerClientOwner):
         common_labels = {
             LABEL_VM_ID: vm_id,
             LABEL_KIND: kind,
-            LABEL_PROJECT: self._project_name(docker),
+            LABEL_PROJECT: self.discovery.project_name(docker),
         }
         vm_name = f"ai-desktop-agent-{vm_id}"
         logger.info("VM作成: %s kind=%s", vm_id, kind)
@@ -428,9 +321,9 @@ class VmPool(DockerClientOwner):
             "vnc_port": 0,
             "ws_port": 0,
             "name": name or vm_id,
-            "isolated_network": EnvironmentNetworks(docker, self._project_name(docker)).name_for(
-                vm_id
-            ),
+            "isolated_network": EnvironmentNetworks(
+                docker, self.discovery.project_name(docker)
+            ).name_for(vm_id),
         }
         if schedule_receipt is not None:
             common_labels[LABEL_SCHEDULE_RECEIPT] = schedule_receipt
@@ -439,10 +332,12 @@ class VmPool(DockerClientOwner):
             allocation["adb_port"] = 0
         if kind == KIND_CONTAINER:
             allocation["home_volume"] = WorkspaceVolumes(
-                docker, self._project_name(docker)
+                docker, self.discovery.project_name(docker)
             ).name_for(vm_id)
         with environment_lock(vm_id), self._creation(docker, vm_id, allocation):
-            network = EnvironmentNetworks(docker, self._project_name(docker)).ensure(vm_id).name
+            network = (
+                EnvironmentNetworks(docker, self.discovery.project_name(docker)).ensure(vm_id).name
+            )
             if kind == KIND_ANDROID:
                 iso_host = self._android_iso_host()
                 if iso_host is None:
@@ -491,7 +386,7 @@ class VmPool(DockerClientOwner):
 
                 volumes = {
                     str(Path(overlay_host).parent): {"bind": "/vm/instance", "mode": "rw"},
-                    self._host_path("vm/sockets", "/vm/sockets", shared=True): {
+                    self.paths.host_path("vm/sockets", "/vm/sockets", shared=True): {
                         "bind": "/vm/sockets",
                         "mode": "rw",
                     },
@@ -520,7 +415,7 @@ class VmPool(DockerClientOwner):
                 )
             else:
                 image = self._desktop_image_ref(docker)
-                home = WorkspaceVolumes(docker, self._project_name(docker)).ensure(vm_id)
+                home = WorkspaceVolumes(docker, self.discovery.project_name(docker)).ensure(vm_id)
                 docker.containers.run(
                     image,
                     name=vm_name,
@@ -558,7 +453,7 @@ class VmPool(DockerClientOwner):
         コンテナ環境の再起動はどこでもできる。
         """
         identifier(vm_id)
-        self._load_all_states()
+        self.metadata.load_all()
         from ai_desktop_agent.server.kvm import (
             KvmUnavailableError,
             is_kvm_available,
@@ -596,7 +491,7 @@ class VmPool(DockerClientOwner):
         停止済みの場合は何もせず現在情報を返す。存在しなければ ValueError。
         """
         identifier(vm_id)
-        self._load_all_states()
+        self.metadata.load_all()
         docker = self._docker()
         targets = self._lifecycle_targets(vm_id, docker, include_relay=True)
         if not targets:
@@ -622,7 +517,7 @@ class VmPool(DockerClientOwner):
         存在しなければ ValueError。
         """
         identifier(vm_id)
-        self._load_all_states()
+        self.metadata.load_all()
         from ai_desktop_agent.server.kvm import (
             KvmUnavailableError,
             is_kvm_available,
@@ -658,17 +553,17 @@ class VmPool(DockerClientOwner):
         動的VMは LABEL_VM_ID で探し、include_relay=False では中継を除く。
         """
         if vm_id in (BASE_VM_SERVICE, DESKTOP_SERVICE, ANDROID_SERVICE):
-            mains = self._fixed_containers(docker, vm_id)
+            mains = self.discovery.fixed_containers(docker, vm_id)
             if not include_relay:
                 return list(mains)
             relays: list[Any] = []
             relay_service = FIXED_RELAY_SERVICE.get(vm_id)
             if relay_service:
-                relays = self._fixed_containers(docker, relay_service)
+                relays = self.discovery.fixed_containers(docker, relay_service)
             return [*list(mains), *list(relays)]
         all_targets = [
             c
-            for c in self._dynamic_containers(docker, vm_id)
+            for c in self.discovery.dynamic_containers(docker, vm_id)
             if LABEL_DISK_COPY not in self._labels(c)
         ]
         if include_relay:
@@ -691,17 +586,17 @@ class VmPool(DockerClientOwner):
     def remove_scheduled_vm(self, vm_id: str, instance_id: str | None, receipt: str):
         # A failed creation may leave only volumes or disk state. Its receipt must match
         # even when there is no longer a container to inspect.
-        state = self._load_state(vm_id)
+        state = self.metadata.get(vm_id)
         if not state or state.get("schedule_receipt") != receipt:
             return
         docker = self._docker()
-        for container in self._dynamic_containers(docker, vm_id):
+        for container in self.discovery.dynamic_containers(docker, vm_id):
             labels = self._labels(container)
             owner = labels.get(LABEL_SCHEDULE_RECEIPT)
             if labels.get(LABEL_DISK_COPY) == vm_id:
                 # Before receipts were propagated to copy helpers, the helper's
                 # project and VM ID tie it to the still-reserved allocation.
-                if labels.get(LABEL_PROJECT) == self._project_name(docker) and owner in (
+                if labels.get(LABEL_PROJECT) == self.discovery.project_name(docker) and owner in (
                     None,
                     receipt,
                 ):
@@ -725,11 +620,11 @@ class VmPool(DockerClientOwner):
         対象がなければ False。
         """
         identifier(vm_id)
-        self._load_all_states()
+        self.metadata.load_all()
         docker = self._docker()
         if vm_id in (BASE_VM_SERVICE, DESKTOP_SERVICE, ANDROID_SERVICE):
             targets = self._lifecycle_targets(vm_id, docker, include_relay=True)
-            if not targets and self._load_state(vm_id) is None:
+            if not targets and self.metadata.get(vm_id) is None:
                 return False
             for c in targets:
                 try:
@@ -740,13 +635,13 @@ class VmPool(DockerClientOwner):
                     c.remove(force=True)
                 except Exception as e:
                     raise DockerUnavailableError(f"環境の削除に失敗しました: {c.name}") from e
-            EnvironmentNetworks(docker, self._project_name(docker)).remove(vm_id)
-            self._drop_state(vm_id)
+            EnvironmentNetworks(docker, self.discovery.project_name(docker)).remove(vm_id)
+            self.metadata.remove(vm_id)
             logger.info("VM削除: %s", vm_id)
             return True
-        targets = self._dynamic_containers(docker, vm_id)
+        targets = self.discovery.dynamic_containers(docker, vm_id)
         if not targets:
-            state = self._load_state(vm_id) or {}
+            state = self.metadata.get(vm_id) or {}
             if not state.get("isolated_network") or docker.containers.list(
                 all=True, filters={"label": f"{LABEL_VM_ID}={vm_id}"}, sparse=True
             ):
@@ -760,14 +655,14 @@ class VmPool(DockerClientOwner):
                 c.remove(force=True)
             except Exception as e:
                 raise DockerUnavailableError(f"環境の削除に失敗しました: {c.name}") from e
-        EnvironmentNetworks(docker, self._project_name(docker)).remove(vm_id)
-        WorkspaceVolumes(docker, self._project_name(docker)).remove(vm_id)
+        EnvironmentNetworks(docker, self.discovery.project_name(docker)).remove(vm_id)
+        WorkspaceVolumes(docker, self.discovery.project_name(docker)).remove(vm_id)
         # This path is mounted into the backend; host paths belong to the Docker daemon.
         try:
             self._remove_disk(vm_id)
         except OSError as e:
             raise DockerUnavailableError(f"VMディスクの削除に失敗しました: {vm_id}") from e
-        self._drop_state(vm_id)
+        self.metadata.remove(vm_id)
         logger.info("VM削除: %s", vm_id)
         return True
 
@@ -800,7 +695,7 @@ class VmPool(DockerClientOwner):
             raise DockerUnavailableError(
                 "環境の状態を確認できません。Dockerの接続と権限を確認してください"
             ) from error
-        saved = self._load_state(vm_id)
+        saved = self.metadata.get(vm_id)
         name = container.name if managed else vm_id
         if saved and saved.get("name"):
             name = saved["name"]
@@ -831,9 +726,9 @@ class VmPool(DockerClientOwner):
         from docker.types import Mount
 
         docker = self._docker()
-        overlay_host_dir = self._host_path("vm/overlays", self._overlays_dir, shared=True)
-        base_host = self._host_path("vm/desktop.qcow2", BASE_IMAGE_IN_VM)
-        directory = self._overlay_directory()
+        overlay_host_dir = self.paths.host_path("vm/overlays", self.paths.overlays_dir, shared=True)
+        base_host = self.paths.host_path("vm/desktop.qcow2", BASE_IMAGE_IN_VM)
+        directory = self.paths.overlay_directory()
         directory.mkdir(parents=True, exist_ok=True)
         instance_dir = directory / vm_id
         instance_dir.mkdir(mode=0o700)
@@ -858,7 +753,7 @@ class VmPool(DockerClientOwner):
                 mounts=[Mount(BASE_IMAGE_IN_VM, base_host, type="bind", read_only=True)],
                 labels={
                     LABEL_VM_ID: vm_id,
-                    LABEL_PROJECT: self._project_name(docker),
+                    LABEL_PROJECT: self.discovery.project_name(docker),
                     LABEL_DISK_COPY: vm_id,
                     **({LABEL_SCHEDULE_RECEIPT: schedule_receipt} if schedule_receipt else {}),
                 },
@@ -904,7 +799,9 @@ class VmPool(DockerClientOwner):
         explicit = os.environ.get(variable)
         if explicit:
             return explicit
-        source = self._pick_fixed(self._fixed_containers(docker, service), service)
+        source = self.discovery.pick_fixed(
+            self.discovery.fixed_containers(docker, service), service
+        )
         if source is None:
             return fallback
         # Tags can move between discovery and creation. Match the visible primary
@@ -940,7 +837,7 @@ class VmPool(DockerClientOwner):
             if host_path.is_file():
                 return str(host_path)
             container_path = Path("/app/android-host") / host_path.name
-            if container_path.is_file() and self._host_path(
+            if container_path.is_file() and self.paths.host_path(
                 f"android/{host_path.name}", str(container_path), shared=True
             ) == str(host_path):
                 return str(host_path)
@@ -948,7 +845,7 @@ class VmPool(DockerClientOwner):
         container_path = Path("/app/android-host/android-x86_64.iso")
         try:
             host_path = Path(
-                self._host_path("android/android-x86_64.iso", str(container_path), shared=True)
+                self.paths.host_path("android/android-x86_64.iso", str(container_path), shared=True)
             )
         except _MissingResourceMountError:
             if not container_path.is_file():
@@ -970,7 +867,7 @@ class VmPool(DockerClientOwner):
         見えないため、`/app/android-host` マウント経由でも確認する。
         """
         try:
-            host_dir = self._host_path("android", "/app/android-host", shared=True)
+            host_dir = self.paths.host_path("android", "/app/android-host", shared=True)
         except _MissingResourceMountError:
             return {}
         mounts: dict = {}
@@ -999,190 +896,21 @@ class VmPool(DockerClientOwner):
         """Remove this VM's files through the backend mount, including legacy disks."""
         if not vm_id or Path(vm_id).name != vm_id or vm_id in {".", ".."}:
             raise ValueError("環境IDが不正です")
-        directory = self._overlay_directory() / vm_id
+        directory = self.paths.overlay_directory() / vm_id
         if directory.exists() or directory.is_symlink():
             shutil.rmtree(directory)
-        (self._overlay_directory() / f"{vm_id}.qcow2").unlink(missing_ok=True)
-
-    def _backend_mounts(self) -> list[dict] | None:
-        """None means a host process; inspection failures must not become guessed paths."""
-        from docker.errors import NotFound
-
-        try:
-            backend = self._docker().containers.get(socket.gethostname())
-        except NotFound:
-            return None
-        except Exception as error:
-            raise DockerUnavailableError(
-                "保存先を確認できません。Dockerの状態を確認してください"
-            ) from error
-        return backend.attrs.get("Mounts") or []
-
-    def _overlay_directory(self) -> Path:
-        if self._overlays_dir == OVERLAYS_DIR and self._backend_mounts() is None:
-            return Path(self._host_repo_dir()) / "vm/overlays"
-        return Path(self._overlays_dir)
-
-    def _host_path(self, relative: str, destination: str, *, shared: bool = False) -> str:
-        """Translate a backend-visible resource into the daemon's absolute bind source."""
-        if os.environ.get("VM_HOST_DIR"):
-            return str(Path(self._host_repo_dir()) / relative)
-        mounts = self._backend_mounts()
-        if mounts is None:
-            if relative == "vm/overlays" and self._overlays_dir != OVERLAYS_DIR:
-                return str(Path(self._overlays_dir).resolve())
-            return str(Path.cwd() / relative)
-        target = Path(destination)
-        candidates = [m for m in mounts if target.is_relative_to(m.get("Destination", "\0"))]
-        if candidates:
-            selected = max(candidates, key=lambda m: len(Path(m["Destination"]).parts))
-            source = Path(selected.get("Source", ""))
-            if selected.get("Type") != "bind" or not source.is_absolute():
-                raise DockerUnavailableError(
-                    "VM・Androidの保存先には絶対パスのbindマウントを指定してください"
-                )
-            return str(source / target.relative_to(selected["Destination"]))
-        if shared:
-            raise _MissingResourceMountError("VM・Androidの保存先マウントを確認できません")
-        return str(Path(self._host_repo_dir()) / relative)
-
-    def _host_repo_dir(self) -> str:
-        """ホスト側のリポジトリパスを特定する。
-
-        明示指定を優先し、標準配置のbindマウントからのみ逆算する。
-        個別のリソースでは _host_path を使い、実際のマウント元を優先する。
-        """
-        explicit = os.environ.get("VM_HOST_DIR")
-        if explicit:
-            if not Path(explicit).is_absolute():
-                raise DockerUnavailableError("VM_HOST_DIRにはホスト側の絶対パスを指定してください")
-            return str(Path(explicit))
-        mounts = self._backend_mounts()
-        if mounts is None:
-            return str(Path.cwd())
-        for destination, suffix in (
-            ("/vm", "vm"),
-            ("/vm/overlays", "vm/overlays"),
-            ("/vm/sockets", "vm/sockets"),
-            ("/app/android-host", "android"),
-            ("/app/data", "data"),
-            ("/app", ""),
-        ):
-            for mount in mounts:
-                source = Path(mount.get("Source", ""))
-                if (
-                    mount.get("Destination") == destination
-                    and mount.get("Type") == "bind"
-                    and source.is_absolute()
-                    and (
-                        not suffix or source.parts[-len(Path(suffix).parts) :] == Path(suffix).parts
-                    )
-                ):
-                    return str(source.parents[len(Path(suffix).parts) - 1] if suffix else source)
-        raise DockerUnavailableError(
-            "ホスト側のVM保存先を確認できません。マウント設定を確認してください"
-        )
-
-    def _backend_network(self, docker: Any) -> str | None:
-        """backend自身が属するネットワーク名。なければ None。"""
-        try:
-            hostname = socket.gethostname()
-            me = docker.containers.get(hostname)
-            nets = (me.attrs.get("NetworkSettings") or {}).get("Networks") or {}
-            preferred = os.environ.get(
-                "AGENT_MANAGEMENT_NETWORK", f"{self._project_name(docker)}_default"
-            )
-            if preferred in nets:
-                return preferred
-            if nets:
-                return sorted(nets)[0]
-        except Exception:
-            logger.debug("所属ネットワーク検出に失敗", exc_info=True)
-        return os.environ.get("BACKEND_NETWORK")
-
-    # ── 状態ファイル ────────────────────────────────
-
-    def _state_path(self) -> Path:
-        return self._state_file
-
-    def _load_all_states(self) -> dict:
-        path = self._state_path()
-        try:
-            states = json.loads(
-                path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object
-            )
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, RecursionError) as error:
-            raise StorageError(
-                f"VM情報を読み込めません: {path}。バックアップから復元してください"
-            ) from error
-        self._validate_states(states)
-        return states
-
-    def _validate_states(self, states: dict) -> None:
-        try:
-            if not isinstance(states, dict):
-                raise ValueError("環境情報はオブジェクトで指定してください")
-            for vm_id, state in states.items():
-                identifier(vm_id)
-                if not isinstance(state, dict):
-                    raise ValueError("環境ごとの情報はオブジェクトで指定してください")
-                if "name" in state:
-                    validate_text(state["name"], "環境名")
-                    if len(state["name"]) > 128:
-                        raise ValueError("環境名が長すぎます")
-                for key in ("vnc_port", "ws_port", "adb_port"):
-                    if key in state and (
-                        type(state[key]) is not int or not 0 <= state[key] <= 65535
-                    ):
-                        raise ValueError("保存されたポートが不正です")
-                if "updated_at" in state:
-                    timestamp = state["updated_at"]
-                    if (
-                        type(timestamp) not in (int, float)
-                        or not math.isfinite(timestamp)
-                        or timestamp < 0
-                    ):
-                        raise ValueError("保存時刻が不正です")
-                for key in ("isolated_network", "home_volume"):
-                    if key in state:
-                        validate_text(state[key], "保存先")
-                        if not state[key]:
-                            raise ValueError("保存先が空です")
-        except (ValueError, TypeError, OverflowError) as error:
-            raise StorageError(f"VM情報の形式が不正です: {self._state_path()}") from error
-
-    def _load_state(self, vm_id: str) -> dict | None:
-        return self._load_all_states().get(vm_id)
-
-    def _save_state(self, vm_id: str, info: dict, *, require_new: bool = False) -> None:
-        path = self._state_path()
-        with metadata_lock(path):
-            states = self._load_all_states()
-            if require_new and vm_id in states:
-                raise ValueError("同じIDの環境が既に存在します")
-            states[vm_id] = {**states.get(vm_id, {}), **info, "updated_at": time.time()}
-            self._validate_states(states)
-            atomic_json(path, states)
-
-    def _drop_state(self, vm_id: str) -> None:
-        path = self._state_path()
-        with metadata_lock(path):
-            states = self._load_all_states()
-            states.pop(vm_id, None)
-            atomic_json(path, states)
+        (self.paths.overlay_directory() / f"{vm_id}.qcow2").unlink(missing_ok=True)
 
     @contextmanager
     def _creation(self, docker: Any, vm_id: str, allocation: dict):
         # Reserve durable metadata before allocating containers or disk space.
-        self._save_state(vm_id, allocation, require_new=True)
+        self.metadata.save(vm_id, allocation, require_new=True)
         try:
             yield
         except Exception as failure:
             removed = True
             try:
-                project = self._project_name(docker)
+                project = self.discovery.project_name(docker)
                 targets = docker.containers.list(
                     all=True,
                     filters={
@@ -1203,11 +931,11 @@ class VmPool(DockerClientOwner):
                         removed = False
                         logger.exception("作成失敗後のコンテナ削除に失敗: %s", container.name)
                 if removed:
-                    EnvironmentNetworks(docker, self._project_name(docker)).remove(vm_id)
+                    EnvironmentNetworks(docker, self.discovery.project_name(docker)).remove(vm_id)
                     if allocation.get("home_volume"):
-                        WorkspaceVolumes(docker, self._project_name(docker)).remove(vm_id)
+                        WorkspaceVolumes(docker, self.discovery.project_name(docker)).remove(vm_id)
                     self._remove_disk(vm_id)
-                    self._drop_state(vm_id)
+                    self.metadata.remove(vm_id)
             except Exception:
                 logger.exception("作成失敗後のリソースを回収できませんでした: %s", vm_id)
             from docker.errors import DockerException

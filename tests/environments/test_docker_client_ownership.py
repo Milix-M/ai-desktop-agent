@@ -199,8 +199,8 @@ def test_shutdown_allows_an_inflight_operation_to_finish_nested_calls_but_reject
     client = Mock()
     monkeypatch.setattr(docker, "from_env", Mock(return_value=client))
     owner = VmPool()
-    monkeypatch.setattr(owner, "_fixed_containers", lambda *args: [])
-    monkeypatch.setattr(owner, "_dynamic_containers", lambda *args: [])
+    monkeypatch.setattr(owner.discovery, "fixed_containers", lambda *args: [])
+    monkeypatch.setattr(owner.discovery, "dynamic_containers", lambda *args: [])
     list_vms = owner.list_vms
 
     def blocked_list():

@@ -97,7 +97,7 @@ def test_copy_failure_is_reported_and_cleans_up_the_allocation(
     with pytest.raises(DockerUnavailableError, match=message):
         pool.create_vm()
     assert not list((tmp_path / "disks").iterdir())
-    assert pool._load_all_states() == {}
+    assert pool.metadata.load_all() == {}
 
 
 def test_a_timed_out_copy_helper_is_removed_before_its_disk_directory(tmp_path, monkeypatch):

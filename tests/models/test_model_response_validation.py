@@ -9,6 +9,7 @@ from PIL import Image
 from ai_desktop_agent.actions.primitives import Action, ActionType
 from ai_desktop_agent.agent.decision.provider import _extract_choice, _extract_prob
 from ai_desktop_agent.agent.decision.routing import route_recovery, route_verify
+from ai_desktop_agent.agent.llm import response_parsing
 from ai_desktop_agent.agent.llm.openai_compat_provider import OpenAICompatProvider
 from ai_desktop_agent.agent.llm.types import ActionDecision, ErrorContext
 from ai_desktop_agent.agent.state import Goal, Subtask
@@ -111,11 +112,11 @@ def test_invalid_probabilities_do_not_authorize_completion_or_recovery(value):
 @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity", "1e999"])
 def test_json_rejects_nonfinite_numbers(literal):
     with pytest.raises(ValueError):
-        OpenAICompatProvider._parse_json('{"confidence": ' + literal + "}")
+        response_parsing.parse_json('{"confidence": ' + literal + "}")
 
 
 def test_truncated_code_fence_can_recover_a_complete_json_object():
-    assert OpenAICompatProvider._parse_json('```json\n{"success": false}') == {"success": False}
+    assert response_parsing.parse_json('```json\n{"success": false}') == {"success": False}
 
 
 @pytest.mark.parametrize("value", [None, True, "0.9", float("nan"), float("inf"), -1, 2])
