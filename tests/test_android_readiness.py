@@ -1,6 +1,7 @@
 """Check the Android image's readiness command without booting a guest."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -75,3 +76,45 @@ def test_manual_boot_modes_use_vnc_readiness(tmp_path, probe, options):
 def test_unavailable_display_is_not_ready_even_after_boot(tmp_path, probe):
     assert probe(VNC_RC="1", BOOT_COMPLETED="1").returncode != 0
     assert not (tmp_path / "adb.log").exists()
+
+
+def test_direct_boot_retries_format_after_interrupted_first_start(tmp_path):
+    mkfs = shutil.which("mkfs.ext4")
+    blkid = shutil.which("blkid")
+    if not mkfs or not blkid:
+        pytest.skip("requires e2fsprogs and util-linux")
+    disk = tmp_path / "data.img"
+    assets = tmp_path / "boot"
+    assets.touch()
+    qemu = tmp_path / "qemu-system-x86_64"
+    qemu.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$GUEST_ARGS"\n')
+    qemu.chmod(0o755)
+    broken_mkfs = tmp_path / "mkfs.ext4"
+    broken_mkfs.write_text('#!/bin/bash\nprintf incomplete > "${!#}"\nexit 1\n')
+    broken_mkfs.chmod(0o755)
+    args = tmp_path / "qemu-args"
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "USE_KVM": "false",
+        "ALLOW_TCG_VM": "true",
+        "ANDROID_VNC_PORT": "5900",
+        "ANDROID_KERNEL": str(assets),
+        "ANDROID_INITRD": str(assets),
+        "ANDROID_ISO": str(assets),
+        "ANDROID_APKS_DIR": str(tmp_path),
+        "ANDROID_DATA_IMG": str(disk),
+        "ANDROID_DATA_SIZE_MB": "8",
+        "GUEST_ARGS": str(args),
+    }
+    assert subprocess.run(["bash", ENTRYPOINT], env=env).returncode != 0
+    assert not args.exists()
+    assert not disk.exists()
+    broken_mkfs.unlink()
+    subprocess.run(["bash", ENTRYPOINT], env=env, check=True)
+    assert f"file={disk},if=virtio,format=raw" in args.read_text().splitlines()
+    probe_type = [blkid, "-p", "-s", "TYPE", "-o", "value", str(disk)]
+    assert subprocess.check_output(probe_type, text=True).strip() == "ext4"
+    uuid = [blkid, "-p", "-s", "UUID", "-o", "value", str(disk)]
+    identity = subprocess.check_output(uuid)
+    subprocess.run(["bash", ENTRYPOINT], env=env, check=True)
+    assert subprocess.check_output(uuid) == identity

@@ -145,18 +145,20 @@ if [[ "$DIRECT_BOOT" == true ]]; then
     fi
     if [ ! -f "$DATA_FILE" ]; then
         log "Creating empty data disk ($ANDROID_DATA_SIZE_MB MB)"
-        truncate -s "${ANDROID_DATA_SIZE_MB}M" "$DATA_FILE"
-        mkfs.ext4 -q -F "$DATA_FILE"
+        (
+            staging=$(mktemp -- "${DATA_FILE}.XXXXXXXX")
+            trap 'rm -f -- "$staging"' EXIT
+            truncate -s "${ANDROID_DATA_SIZE_MB}M" "$staging"
+            mkfs.ext4 -q -F "$staging"
+            ln -T -- "$staging" "$DATA_FILE"
+        )
     fi
     # ADB_TCP=1 を -append で渡す。initrdパッチが拾って default.prop に
     # service.adb.tcp.port=5555 / ro.adb.secure=0 を追記し、同梱なし/VNCなしで
     # ゲストadbdをTCP listenさせる。全文上書き(ANDROID_APPEND)時は呼び出し側で含めること。
-    APPEND_DEFAULT="root=/dev/ram0 quiet SRC= DATA= SETUPWIZARD=0 $NETWORK_ARGS"
-    if [ -f "$DATA_FILE" ]; then
-        log "Persistent data disk: $DATA_FILE (DATA=vda)"
-        APPEND_DEFAULT="root=/dev/ram0 quiet SRC= DATA=vda SETUPWIZARD=0 $NETWORK_ARGS"
-        DATA_DRIVE=(-drive "file=$DATA_FILE,if=virtio,format=raw")
-    fi
+    log "Persistent data disk: $DATA_FILE (DATA=vda)"
+    APPEND_DEFAULT="root=/dev/ram0 quiet SRC= DATA=vda SETUPWIZARD=0 $NETWORK_ARGS"
+    DATA_DRIVE=(-drive "file=$DATA_FILE,if=virtio,format=raw")
     BOOT_ARGS=(
         -kernel "$ANDROID_KERNEL"
         -initrd "$ANDROID_INITRD"
