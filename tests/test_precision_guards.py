@@ -90,7 +90,7 @@ async def test_completion_chosen_from_a_zoomed_image_requires_fresh_visual_verif
         assert session.loop.state == AgentState.VERIFYING
         model.verify_result.assert_not_awaited()
         assert display.clicks == []
-        assert session.loop.context.action_history[-1].action is completed.action
+        assert session.loop.context.action_history[-1].action == completed.action
         await session._verify_phase()
         model.verify_result.assert_awaited_once()
         frame = model.verify_result.call_args.kwargs["screenshot"]

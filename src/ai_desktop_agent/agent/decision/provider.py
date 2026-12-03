@@ -23,6 +23,7 @@ from ai_desktop_agent.agent.budget import model_request
 from ai_desktop_agent.agent.decision import routing
 from ai_desktop_agent.agent.decision.types import DecisionRecovery, DecisionVerify
 from ai_desktop_agent.privacy import install_log_redaction, protect, redact_data
+from ai_desktop_agent.validation import unique_object
 
 logger = logging.getLogger(__name__)
 
@@ -295,7 +296,7 @@ class WorkersAiClefProvider(DecisionProvider):
                 )
                 resp.raise_for_status()
                 try:
-                    data = resp.json()
+                    data = resp.json(object_pairs_hook=unique_object)
                 except ValueError:
                     if budget is not None:
                         budget.record_usage(None)
@@ -475,7 +476,7 @@ class OpenRouterClefProvider(DecisionProvider):
                 )
                 resp.raise_for_status()
                 try:
-                    data = resp.json()
+                    data = resp.json(object_pairs_hook=unique_object)
                 except ValueError:
                     if budget is not None:
                         budget.record_usage(None)

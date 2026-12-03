@@ -397,6 +397,7 @@ _ws_state_cbs: list[Callable] = []
 _ws_action_cbs: list[Callable] = []
 _ws_error_cbs: list[Callable] = []
 _ws_complete_cbs: list[Callable] = []
+_ws_deleted_cbs: set[Callable[[str], None]] = set()
 
 
 class CreateTaskRequest(BaseModel):
@@ -1239,6 +1240,8 @@ async def delete_task(task_id: str) -> dict[str, str]:
         # run_display_call drains the worker even when the HTTP request is cancelled.
         if deleted:
             _remember_snapshot_change(task_id, None)
+            for notify in _ws_deleted_cbs:
+                notify(task_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="task not found")
     return {"status": "deleted"}
@@ -1482,6 +1485,11 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     _ws_error_cbs.append(on_error)
     _ws_complete_cbs.append(on_complete)
 
+    def on_deleted(task_id: str) -> None:
+        enqueue({"type": "task_deleted", "session_id": task_id})
+
+    _ws_deleted_cbs.add(on_deleted)
+
     # 現在アクティブなセッションにも登録
     if _active_session:
         _forward_registrations(_active_session)
@@ -1521,6 +1529,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 _ws_error_cbs.remove(on_error)
             with contextlib.suppress(ValueError):
                 _ws_complete_cbs.remove(on_complete)
+            _ws_deleted_cbs.discard(on_deleted)
             await asyncio.gather(*pumps, return_exceptions=True)
             await close_websocket(ws, code=close_code)
 

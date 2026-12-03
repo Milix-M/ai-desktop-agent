@@ -1,4 +1,6 @@
-"""Validation for text that must remain safe to serialize into task history."""
+"""Validation for values that must remain safe to serialize into task history."""
+
+from typing import Any
 
 
 def validate_text(value: object, name: str) -> None:
@@ -8,3 +10,10 @@ def validate_text(value: object, name: str) -> None:
         value.encode("utf-8")
     except UnicodeEncodeError as error:
         raise ValueError(f"{name}に不正なUnicodeが含まれています") from error
+
+
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("同じJSONキーが複数あります")
+    return result

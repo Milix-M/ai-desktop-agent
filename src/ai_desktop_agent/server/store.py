@@ -14,15 +14,18 @@ import logging
 import math
 import os
 import re
+import stat
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 from ai_desktop_agent.agent.output import TaskOutput
+from ai_desktop_agent.agent.state import AgentState
 from ai_desktop_agent.privacy import redact_data
 from ai_desktop_agent.server.persistence import (
     StorageError,
     atomic_json,
+    atomic_text,
     check_writable,
     durable_unlink,
     metadata_lock,
@@ -69,15 +72,19 @@ def _reject_constant(value: str):
     raise ValueError(f"履歴の数値が不正です: {value}")
 
 
-def _read_json(path: Path) -> dict:
+def _parse_json(document: str) -> dict:
     value = json.loads(
-        path.read_text(encoding="utf-8"),
+        document,
         parse_float=_finite_float,
         parse_constant=_reject_constant,
         object_pairs_hook=unique_json_object,
     )
     _check_json_depth(value)
     return value
+
+
+def _read_json(path: Path) -> dict:
+    return _parse_json(path.read_text(encoding="utf-8"))
 
 
 def _check_json_depth(value, depth: int = 0) -> None:
@@ -105,7 +112,7 @@ def _validate_numbers(data: dict, names: tuple[str, ...], *, integer: bool = Fal
             finite = integer or math.isfinite(value)
         except OverflowError:
             finite = False
-        if value < 0 or not finite:
+        if value < 0 or not finite or (integer and value > MAX_SESSION_ORDER):
             raise ValueError(f"履歴の {name} の値が不正です")
 
 
@@ -122,6 +129,8 @@ class StoredAction:
     at: float = 0.0  # 記録時刻（epoch秒）
     reasoning: str = ""
     confidence: float = 1.0
+    subtask_description: str | None = None
+    expected_outcome: str | None = None
 
 
 @dataclasses.dataclass
@@ -235,8 +244,8 @@ class TaskRecord:
             ),
             integer=True,
         )
-        if d.get("session_order", 0) > MAX_SESSION_ORDER:
-            raise ValueError("タスクの開始順が範囲外です")
+        if d.get("state", "idle") not in (*AgentState, INTERRUPTED) or d.get("vm_id") == "":
+            raise ValueError("タスク状態または環境IDが不正です")
         digest, request_fp = d.get("request_digest"), d.get("request_fingerprint")
         if digest is not None or request_fp is not None:
             if not all(
@@ -246,8 +255,24 @@ class TaskRecord:
                 raise ValueError("受付記録の識別子が不正です")
             if d["id"] != task_id_for(digest):
                 raise ValueError("受付記録とタスクIDが一致しません")
-        if any(not isinstance(subtask, dict) for subtask in d.get("subtasks", [])):
-            raise ValueError("サブタスクの型が不正です")
+        subtasks = []
+        for subtask in d.get("subtasks", []):
+            if (
+                not isinstance(subtask, dict)
+                or not subtask.get("id")
+                or "description" not in subtask
+            ):
+                raise ValueError("サブタスクのIDまたは説明が不正です")
+            _validate_fields(
+                subtask, {"id": (str,), "description": (str,), "expected_outcome": (str,)}
+            )
+            subtasks.append({"expected_outcome": "", **subtask})
+        usage = d.get("execution_usage", {})
+        _validate_numbers(usage, ("requests", "input_tokens", "output_tokens"), integer=True)
+        _validate_numbers(usage, ("elapsed_seconds",))
+        _validate_fields(
+            usage, {"estimated_cost_usd": (str, type(None)), "usage_complete": (bool,)}
+        )
         for action in d.get("actions", []):
             if not isinstance(action, dict):
                 raise ValueError("操作履歴の型が不正です")
@@ -260,9 +285,13 @@ class TaskRecord:
                     "success": (bool,),
                     "error_message": (str,),
                     "reasoning": (str,),
+                    "subtask_description": (str, type(None)),
+                    "expected_outcome": (str, type(None)),
                 },
             )
             _validate_numbers(action, ("duration_ms", "at", "confidence"))
+            if not action.get("action_type") or action.get("confidence", 1) > 1:
+                raise ValueError("操作の種別または確信度が不正です")
         return TaskRecord(
             id=str(d.get("id", "")),
             instruction=str(d.get("instruction", "")),
@@ -270,7 +299,7 @@ class TaskRecord:
             success=d.get("success"),
             result=[TaskOutput.model_validate(item) for item in d.get("result", [])],
             actions=[StoredAction(**a) for a in d.get("actions", [])],
-            subtasks=list(d.get("subtasks", [])),
+            subtasks=subtasks,
             current_subtask_index=int(d.get("current_subtask_index", 0)),
             vm_id=d.get("vm_id"),
             prompt_tokens=int(d.get("prompt_tokens", 0)),
@@ -313,32 +342,38 @@ class TaskStore:
 
     def reserve_session_order(self) -> int:
         """Allocate a durable order before the first task state is published."""
+        return self._session_order(reserve=True)
+
+    def current_session_order(self) -> int:
+        """Read a snapshot fence without allocating another task order."""
+        return self._session_order(reserve=False)
+
+    def _session_order(self, *, reserve: bool) -> int:
         with metadata_lock(self._order_file):
-            previous = self._read_session_order()
-            if not self._order_checked or previous < self._last_order:
-                previous = max(previous, max((r.session_order for r in self._records()), default=0))
-            previous = max(previous, self._last_order)
-            if previous >= MAX_SESSION_ORDER:
-                raise StorageError("タスクの開始順が上限に到達しました")
-            order = previous + 1
-            atomic_json(self._order_file, {"last_order": order})
+            metadata = self._read_order_metadata()
+            stored = metadata["last_order"]
+            order = max(stored, self._last_order)
+            if not self._order_checked or stored < self._last_order:
+                order = max(order, max((r.session_order for r in self._records()), default=0))
+            if reserve:
+                if order >= MAX_SESSION_ORDER:
+                    raise StorageError("タスクの開始順が上限に到達しました")
+                order += 1
+            if order != stored:
+                atomic_json(self._order_file, {**metadata, "last_order": order})
             self._order_checked = True
             self._last_order = order
             return order
 
-    def current_session_order(self) -> int:
-        """Read a snapshot fence without allocating another task order."""
-        with metadata_lock(self._order_file):
-            return max(self._last_order, self._read_session_order())
-
-    def _read_session_order(self) -> int:
+    def _read_order_metadata(self) -> dict:
         try:
-            previous = _read_json(self._order_file)["last_order"]
+            metadata = _read_json(self._order_file)
+            previous = metadata["last_order"]
             if type(previous) is not int or not 0 <= previous <= MAX_SESSION_ORDER:
                 raise ValueError("開始順の記録が不正です")
-            return previous
+            return metadata
         except FileNotFoundError:
-            return 0
+            return {"last_order": 0}
         except (ValueError, TypeError, KeyError, OSError, RecursionError) as error:
             raise StorageError("タスクの開始順を読み出せません") from error
 
@@ -346,17 +381,26 @@ class TaskStore:
         """レコードを保存（upsert）。"""
         if not TASK_ID.fullmatch(record.id):
             raise ValueError("タスクIDが不正です")
-        receipt = None
-        if record.request_digest is not None:
-            TaskRecord.from_dict(record.to_dict(include_actions=False))
-            receipt = self._read_receipt(record.request_digest)
-            if receipt and receipt["request_fingerprint"] != record.request_fingerprint:
-                raise StorageError("受付記録とタスクの内容が一致しません")
         record.updated_at = time.time()
         if not record.created_at:
             record.created_at = record.updated_at
-        path = self._dir / f"{record.id}.json"
-        atomic_json(path, redact_data(record.to_dict()))
+        self._write_record(self._dir / f"{record.id}.json", record.to_dict())
+
+    def _write_record(self, path: Path, data: dict) -> None:
+        # A confirmed save must remain readable after the process restarts.
+        try:
+            document = json.dumps(redact_data(data), ensure_ascii=False, allow_nan=False)
+            record = TaskRecord.from_dict(_parse_json(document))
+            if record.id != path.stem:
+                raise ValueError("タスクIDとファイル名が一致しません")
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+            raise StorageError(f"タスク記録を保存できません: {path.stem}") from error
+        receipt = None
+        if record.request_digest is not None:
+            receipt = self._read_receipt(record.request_digest)
+            if receipt and receipt["request_fingerprint"] != record.request_fingerprint:
+                raise StorageError("受付記録とタスクの内容が一致しません")
+        atomic_text(path, document)
         if record.request_digest is not None and receipt is None:
             # No model call may start until both the task and this receipt are durable.
             self._write_receipt(record)
@@ -399,9 +443,12 @@ class TaskStore:
         lock = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            lock = os.fdopen(
-                os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600), "a+b"
-            )
+            descriptor = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                lock = os.fdopen(descriptor, "a+b")
+            except BaseException:
+                os.close(descriptor)
+                raise
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
@@ -437,16 +484,28 @@ class TaskStore:
         if not TASK_ID.fullmatch(task_id):
             return None
         path = self._dir / f"{task_id}.json"
-        if not path.is_file():
-            return None
         try:
+            if not stat.S_ISREG(path.stat().st_mode):
+                return None
             return TaskRecord.from_file(path)
-        except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError) as e:
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise StorageError(f"タスク記録を読み出せません: {task_id}") from error
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
             logger.warning("タスク記録の読み出しに失敗 %s: %s", task_id, e)
             return None
 
+    def _record_paths(self) -> Iterator[Path]:
+        try:
+            for path in self._dir.iterdir():
+                if path.suffix == ".json" and TASK_ID.fullmatch(path.stem):
+                    yield path
+        except OSError as error:
+            raise StorageError("タスクの保存先を読み出せません") from error
+
     def _records(self) -> Iterator[TaskRecord]:
-        for path in self._dir.glob("*.json"):
+        for path in self._record_paths():
             rec = self.load(path.stem)
             if rec is not None:
                 yield rec
@@ -489,6 +548,19 @@ class TaskStore:
         if not TASK_ID.fullmatch(task_id):
             return False
         path = self._dir / f"{task_id}.json"
+        if re.fullmatch(r"req-[0-9a-f]{32}", task_id):
+            # A crash can leave the task itself as the only evidence of admission.
+            record = self.load(task_id)
+            if record is None and path.exists():
+                raise StorageError("受付済みタスクの履歴を読み出せません")
+            if record is not None and record.request_digest is not None:
+                receipt = self._read_receipt(record.request_digest)
+                if receipt is None:
+                    self._write_receipt(record)
+                elif receipt["request_fingerprint"] != record.request_fingerprint:
+                    raise StorageError("受付記録とタスクの内容が一致しません")
+        # Once removed, a restored record can no longer repair a rolled-back counter.
+        self.current_session_order()
         return durable_unlink(path)
 
     def mark_interrupted(self) -> int:
@@ -498,31 +570,48 @@ class TaskStore:
             更新した件数。
         """
         count = 0
-        for rec in self._records():
-            if rec.state in ACTIVE_STATES:
-                rec.state = INTERRUPTED
-                rec.success = False
-                rec.revision += 1
-                self.save(rec)
+        for path, original in self._valid_documents():
+            if original.get("state") in ACTIVE_STATES:
+                original.update(
+                    state=INTERRUPTED,
+                    success=False,
+                    revision=original.get("revision", 0) + 1,
+                    updated_at=time.time(),
+                )
+                self._write_record(path, original)
                 count += 1
         if count:
             logger.info("中断タスクを %d 件マークしました", count)
         return count
 
-    def redact_existing(self) -> int:
-        """Rewrite only valid records whose configured credentials need redaction."""
-        count = 0
-        for path in self._dir.glob("*.json"):
-            if not TASK_ID.fullmatch(path.stem):
-                continue
+    def _valid_documents(self) -> Iterator[tuple[Path, dict]]:
+        """Yield original records so startup migrations retain extension fields."""
+        for path in self._record_paths():
             try:
+                if not stat.S_ISREG(path.stat().st_mode):
+                    continue
                 original = _read_json(path)
                 record = TaskRecord.from_dict(original)
                 if record.id != path.stem:
                     continue
-                cleaned = redact_data(original)
-            except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
+            except (
+                FileNotFoundError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RecursionError,
+            ):
                 continue
+            except OSError as error:
+                raise StorageError(f"タスク記録を読み出せません: {path.stem}") from error
+            yield path, original
+
+    def redact_existing(self) -> int:
+        """Rewrite only valid records whose configured credentials need redaction."""
+        count = 0
+        for path, original in self._valid_documents():
+            cleaned = redact_data(original)
             if cleaned != original:
                 atomic_json(path, cleaned)
                 count += 1

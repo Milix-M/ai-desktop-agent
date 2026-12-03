@@ -2,9 +2,10 @@
 
 import os
 import socket
+from uuid import UUID
 
 import pytest
-from docker.errors import NotFound
+from docker.errors import APIError, NotFound
 
 from ai_desktop_agent.server.vm_pool import VmPool
 
@@ -255,6 +256,32 @@ class TestListVms:
 
 
 class TestCreateRemove:
+    @pytest.mark.parametrize("existing", ["container", "allocation"])
+    def test_generated_id_conflict_preserves_existing_workspace(self, pool, monkeypatch, existing):
+        pool, client = pool
+        monkeypatch.setattr(
+            "ai_desktop_agent.server.vm_pool.uuid.uuid4", lambda: UUID(hex="a" * 32)
+        )
+        first = pool.create_vm(kind="container", name="existing")
+        container = client.containers.items[-1]
+        volume = next(iter(client.volumes.items.values()))
+        if existing == "container":
+            pool._drop_state(first.id)
+        else:
+            container.remove()
+        allocation = pool._load_state(first.id)
+
+        def name_conflict(*args, **kwargs):
+            raise APIError("container name already in use")
+
+        monkeypatch.setattr(client.containers, "run", name_conflict)
+        with pytest.raises(ValueError, match="同じID"):
+            pool.create_vm(kind="container", name="new")
+
+        assert container.removed is (existing == "allocation")
+        assert client.volumes.get(volume.name) is volume
+        assert pool._load_state(first.id) == allocation
+
     def test_create_vm(self, pool):
         pool, client = pool
         info = pool.create_vm(name="test2")

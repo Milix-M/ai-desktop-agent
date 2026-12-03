@@ -76,7 +76,7 @@ def load_manual_labels(path: str | Path | None) -> dict[str, dict[str, Any]]:
 def build_verify_cases(
     records: list[dict[str, Any]], manual: dict[str, dict[str, Any]] | None = None
 ) -> list[VerifyCase]:
-    """完了確認ケースを作る。subtask_complete宣言をサブタスク順に対応付ける。"""
+    """完了を宣言した時点の期待結果から、完了確認ケースを作る。"""
     manual = manual or {}
     cases = []
     for rec in records:
@@ -84,14 +84,16 @@ def build_verify_cases(
         subtasks = rec.get("subtasks", []) or []
         actions = rec.get("actions", []) or []
         ok_task = rec.get("success") is True
-        # 完了宣言の出現順にサブタスクを割り当てる
         complete_idx = 0
         for i, a in enumerate(actions):
             if not isinstance(a, dict) or a.get("action_type") != "subtask_complete":
                 continue
-            sub = subtasks[complete_idx] if complete_idx < len(subtasks) else {}
             case_id = f"{task_id}:verify:{complete_idx}"
-            expected = str(sub.get("expected_outcome", "") or "")
+            expected = a.get("expected_outcome")
+            if expected is None:
+                # Legacy histories did not retain the plan at the time of the action.
+                sub = subtasks[complete_idx] if complete_idx < len(subtasks) else {}
+                expected = str(sub.get("expected_outcome", "") or "")
             evidence = str(a.get("reasoning", "") or "")
             label_item = manual.get(case_id)
             if label_item is not None:
@@ -151,7 +153,11 @@ def build_recover_cases(
                 RecoverCase(
                     id=case_id,
                     error_message=str(a.get("error_message", "") or ""),
-                    subtask_description=sub_desc,
+                    subtask_description=(
+                        a["subtask_description"]
+                        if a.get("subtask_description") is not None
+                        else sub_desc
+                    ),
                     history_text=str(a.get("reasoning", "") or ""),
                     retry_count=0,
                     label=label,

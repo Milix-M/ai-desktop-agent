@@ -94,6 +94,7 @@ export type WsMessage = (
   | WsStateMessage
   | WsActionMessage
   | WsErrorMessage
+  | { type: "task_deleted"; session_id: string; server_id: string }
   | WsCompleteMessage
   | { type: "status"; state: string }
   | { type: "pong" }

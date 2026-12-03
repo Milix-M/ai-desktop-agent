@@ -52,6 +52,7 @@ from ai_desktop_agent.privacy import (
     redact,
     redact_data,
 )
+from ai_desktop_agent.validation import unique_object
 from ai_desktop_agent.vm.async_io import run_display_call
 from ai_desktop_agent.vm.screen_text import read_screen_words
 from ai_desktop_agent.vm.screenshot import Screenshot
@@ -1473,14 +1474,6 @@ ID: {subtask.id}
 
         def reject_constant(value: str):
             raise ValueError("モデル応答にJSONで表現できない数値があります")
-
-        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("モデル応答に同じJSONキーが複数あります")
-                result[key] = value
-            return result
 
         for candidate in candidates:
             try:
