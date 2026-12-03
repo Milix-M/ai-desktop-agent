@@ -36,7 +36,7 @@ class ActionExecutor:
         self._backend = backend
         install_log_redaction()
         self.last_error = ""
-        self.calc_note = ""
+        self.cell_readback = ""
 
     async def execute(self, action: Action) -> bool:
         """1つのアクションを実行する。
@@ -46,7 +46,7 @@ class ActionExecutor:
         """
         start = time.monotonic()
         self.last_error = ""
-        self.calc_note = ""
+        self.cell_readback = ""
         try:
             await self._dispatch(action)
             duration = (time.monotonic() - start) * 1000
@@ -90,13 +90,13 @@ class ActionExecutor:
                 return
             if action.action_type == ActionType.TABLE_TYPE:
                 text = await self.cua.render_table(**p)
-                await run_display_call(self._backend.type_text, text)
+                await run_display_call(self._backend.paste_text, text)
                 return
             if action.action_type == ActionType.TABLE_FILL:
-                self.calc_note = await self.cua.fill_query(**p)
+                self.cell_readback = await self.cua.fill_query(**p)
                 return
-            if action.action_type == ActionType.CALC_WRITE:
-                self.calc_note = await self.cua.write_cells(
+            if action.action_type == ActionType.WRITE_CELLS:
+                self.cell_readback = await self.cua.write_cells(
                     p["ref"], p["cells"], save=p.get("save", False)
                 )
                 return

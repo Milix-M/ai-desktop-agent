@@ -42,7 +42,7 @@ VISUAL_ACTIONS: frozenset = frozenset(
     {
         ActionType.ELEMENT_CLICK,
         ActionType.FOCUS_WINDOW,
-        ActionType.CALC_WRITE,
+        ActionType.WRITE_CELLS,
         ActionType.TABLE_FILL,
         ActionType.TABLE_TYPE,
         ActionType.LEFT_CLICK,
@@ -346,10 +346,10 @@ class ActionExecution:
             else:
                 success = await session.executor.execute(action)
                 if (
-                    action.action_type in (ActionType.CALC_WRITE, ActionType.TABLE_FILL)
+                    action.action_type in (ActionType.WRITE_CELLS, ActionType.TABLE_FILL)
                     and session.loop.context.goal
                 ):
-                    session.loop.context.goal.calc_note = session.executor.calc_note
+                    session.loop.context.goal.cell_readback = session.executor.cell_readback
         except asyncio.CancelledError:
             # Cancellation drains any display worker first; preserve a possibly partial action.
             session.loop.record_action(

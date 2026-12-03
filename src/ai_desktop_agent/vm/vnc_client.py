@@ -450,18 +450,10 @@ class VNCClient(DisplayBackend):
         非ASCII文字はExtended Clipboardを確認してから貼り付ける。
         """
         self._ensure_connected()
-        unsupported = [
-            ch
-            for ch in text
-            if ch not in "\n\t"
-            and (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or 0xD800 <= ord(ch) <= 0xDFFF)
-        ]
-        if unsupported:
-            codes = ", ".join(f"U+{ord(ch):04X}" for ch in dict.fromkeys(unsupported))
-            raise ValueError(f"このVNC入力経路では送信できない文字があります: {codes}")
         if not text.isascii():
-            self._paste_unicode(text)
+            self.paste_text(text)
             return
+        self._validate_text(text)
         sent = 0
         for ch in text:
             self._check_stop()
@@ -485,9 +477,23 @@ class VNCClient(DisplayBackend):
                 logger.warning("送信不可の文字をスキップ: U+%04X", ord(ch))
         logger.debug("テキスト送信: %d/%d 文字", sent, len(text))
 
-    def _paste_unicode(self, text: str) -> None:
+    @staticmethod
+    def _validate_text(text: str) -> None:
+        unsupported = [
+            ch
+            for ch in text
+            if ch not in "\n\t"
+            and (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or 0xD800 <= ord(ch) <= 0xDFFF)
+        ]
+        if unsupported:
+            codes = ", ".join(f"U+{ord(ch):04X}" for ch in dict.fromkeys(unsupported))
+            raise ValueError(f"このVNC入力経路では送信できない文字があります: {codes}")
+
+    def paste_text(self, text: str) -> None:
         from ai_desktop_agent.vm.clipboard import MAX_TEXT_BYTES, ClipboardClient
 
+        self._ensure_connected()
+        self._validate_text(text)
         if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
             raise ValueError("日本語・絵文字などを含む1回の入力はUTF-8で64 KiB以下にしてください")
         protocol = getattr(self._client, "protocol", None)

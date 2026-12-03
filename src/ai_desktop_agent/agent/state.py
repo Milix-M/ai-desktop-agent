@@ -150,7 +150,7 @@ class Goal:
     working_note: str = ""  # このタスクの画面で読み取り、後続操作で使う値
     window_notes: list[str] = field(default_factory=list)
     table_context: str = ""
-    calc_note: str = ""
+    cell_readback: str = ""
     notebook: TaskNotebook = field(default_factory=TaskNotebook)
     completed_steps: list[str] = field(default_factory=list)
 
@@ -168,7 +168,7 @@ class Goal:
                 for note in [
                     *self.window_notes,
                     self.working_note,
-                    self.calc_note,
+                    self.cell_readback,
                     self.table_context,
                     self.notebook.context(),
                     "\n".join(self.completed_steps[-12:]),

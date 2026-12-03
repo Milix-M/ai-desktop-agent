@@ -19,7 +19,7 @@ class TestSystemPrompt:
         assert "sudo apt install" not in prompt
         assert "Android 端末" in prompt
         assert "Alt+F2" in prompt  # 禁止事項として言及
-        assert "Quickstep" in prompt  # ホーム選択の案内
+        assert "ホームアプリの選択" in prompt
         assert "512, 730" not in prompt
         assert "現在の画像" in prompt
 

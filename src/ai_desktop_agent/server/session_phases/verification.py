@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def calc_readback_evidence(context: AgentContext) -> str:
+def cell_readback_evidence(context: AgentContext) -> str:
     # Only credit the last batch while no intervening edit could invalidate it.
     save_sent = False
     for record in reversed(context.action_history[:-1]):
@@ -50,8 +50,8 @@ def calc_readback_evidence(context: AgentContext) -> str:
         if action.action_type == ActionType.TABLE_QUERY:
             continue
         if action.action_type == ActionType.TABLE_FILL and context.goal:
-            return context.goal.calc_note
-        if action.action_type == ActionType.CALC_WRITE:
+            return context.goal.cell_readback
+        if action.action_type == ActionType.WRITE_CELLS:
             cells = {cell["address"]: cell["value"] for cell in action.params["cells"]}
             saved = " この後にCtrl+Sを送信済み。保存状態は画面で確認。" if save_sent else ""
             if action.params.get("save"):
@@ -60,7 +60,7 @@ def calc_readback_evidence(context: AgentContext) -> str:
                     "その後も同じ文書が前面にあり、保存ダイアログへの移行は観測されませんでした。"
                 )
             return (
-                "Calcの編集欄・表示値を確定後に照合済み。"
+                "セルの編集欄・表示値を確定後に照合済み。"
                 + saved
                 + json.dumps(cells, ensure_ascii=False, separators=(",", ":"))[:2400]
             )
@@ -146,7 +146,7 @@ class CompletionVerification:
         record.expected_outcome = criterion
         try:
             screenshot = await session._capture_screenshot()
-            evidence = calc_readback_evidence(session.loop.context)
+            evidence = cell_readback_evidence(session.loop.context)
             cua = session.executor.cua
             if cua and getattr(cua, "workspace", None):
                 try:

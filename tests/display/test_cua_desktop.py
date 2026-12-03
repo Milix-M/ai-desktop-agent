@@ -39,6 +39,7 @@ def desktop(monkeypatch):
             }
         ),
     )
+    monkeypatch.setattr(driver, "_inspect_window", AsyncMock(return_value={}))
     return driver
 
 
@@ -98,18 +99,55 @@ async def test_failed_transport_falls_back_once_and_never_resends(desktop):
 
 
 async def test_calc_batch_requires_unique_sheet_in_foreground_calc(desktop):
-    desktop._windows.return_value[0]["title"] = "Work.ods — LibreOffice Calc"
+    desktop._windows.return_value[0].update(title="Budget", app_name="libreoffice-calc")
     sheet = {"role": "table", "label": "Sheet Sales", "visible": True}
     desktop._tool.return_value = {"elements": [sheet]}
     rows = await desktop.observe()
-    ref = next(r["ref"] for r in rows if r["action"] == "calc_write")
+    ref = next(r["ref"] for r in rows if r["action"] == "write_cells")
     desktop._tool.return_value = {"elements": [sheet, sheet]}
-    assert not any(r["action"] == "calc_write" for r in await desktop.observe())
+    assert not any(r["action"] == "write_cells" for r in await desktop.observe())
     with pytest.raises(DriverError):
         await desktop.write_cells(ref, [{"address": "B2", "value": "hi"}])
     desktop._tool.return_value = {"elements": [sheet]}
-    desktop._windows.return_value[0]["title"] = "Firefox"
-    assert not any(r["action"] == "calc_write" for r in await desktop.observe())
+    desktop._windows.return_value[0].update(title="Budget — LibreOffice Calc", app_name="viewer")
+    assert not any(r["action"] == "write_cells" for r in await desktop.observe())
+
+
+@pytest.mark.parametrize("tree_available", [True, False])
+async def test_window_content_offers_tools_independently_of_application_name(
+    desktop, tree_available
+):
+    desktop._windows.return_value[0]["title"] = "Untitled"
+    desktop._inspect_window.return_value = {
+        "document": "proposal",
+        "tables": [[["Item"], ["Pens"]]],
+        "paragraphs": ["Order supplies"],
+    }
+    if not tree_available:
+        desktop._tool.side_effect = DriverError("no element tree")
+    actions = {r["action"] for r in await desktop.observe()}
+    assert {"source_read", "table_query", "focus_window"} <= actions
+    assert ("element_click" in actions) == tree_available
+    assert actions.isdisjoint({"table_fill", "write_cells", "table_type"})
+    assert "Order supplies" in desktop.sources.context()
+    assert desktop.table_memory.select("select c1 from t1") == [["Pens"]]
+    desktop._windows.return_value[0]["title"] = "Report - Mousepad"
+    desktop._inspect_window.return_value = {}
+    assert "table_type" not in {r["action"] for r in await desktop.observe()}
+
+
+async def test_alternative_cell_writer_handles_its_own_observed_ref(desktop):
+    from ai_desktop_agent.vm.cua_target import SheetTarget
+
+    writer = MagicMock()
+    sheet = SheetTarget("write_cells", 4, 12, "Grid", "table", "native-id", writer=writer)
+    writer.sheet_target.return_value = sheet
+    writer.write_batch = AsyncMock(return_value="confirmed")
+    desktop.cell_writers = (*desktop.cell_writers, writer)
+    ref = next(row["ref"] for row in await desktop.observe() if row["action"] == "write_cells")
+    cells = [{"address": "A1", "value": "15"}]
+    assert await desktop.write_cells(ref, cells) == "confirmed"
+    writer.write_batch.assert_awaited_once_with(sheet, cells, False)
 
 
 async def test_slow_accessibility_tree_keeps_window_switch_available(desktop):
@@ -124,9 +162,9 @@ async def test_slow_accessibility_tree_keeps_window_switch_available(desktop):
 
 async def test_cancelled_batch_drains_current_cell_and_never_sends_the_next(desktop, monkeypatch):
     sheet = {"role": "table", "label": "Sheet Sales"}
-    desktop._windows.return_value[0]["title"] = "Work.ods — LibreOffice Calc"
+    desktop._windows.return_value[0].update(title="Budget", app_name="libreoffice-calc")
     desktop._tool.return_value = {"elements": [sheet]}
-    ref = next(r["ref"] for r in await desktop.observe() if r["action"] == "calc_write")
+    ref = next(r["ref"] for r in await desktop.observe() if r["action"] == "write_cells")
     writing = asyncio.Event()
     closing = asyncio.Event()
     closed = asyncio.Event()
@@ -168,10 +206,10 @@ def test_verifier_credits_readback_until_another_edit():
 
     from ai_desktop_agent.actions.primitives import Action, ActionType
     from ai_desktop_agent.agent.state import ActionRecord
-    from ai_desktop_agent.server.session_phases.verification import calc_readback_evidence
+    from ai_desktop_agent.server.session_phases.verification import cell_readback_evidence
 
     batch = Action(
-        ActionType.CALC_WRITE, {"ref": "2.1", "cells": [{"address": "C2", "value": "=A2*B2"}]}
+        ActionType.WRITE_CELLS, {"ref": "2.1", "cells": [{"address": "C2", "value": "=A2*B2"}]}
     )
     history = [
         ActionRecord(batch, True),
@@ -179,24 +217,24 @@ def test_verifier_credits_readback_until_another_edit():
         ActionRecord(Action(ActionType.SUBTASK_COMPLETE), True),
     ]
     context = SimpleNamespace(action_history=history)
-    receipt = calc_readback_evidence(context)
+    receipt = cell_readback_evidence(context)
     assert "Ctrl+S" in receipt and "=A2*B2" in receipt
-    saved_batch = Action(ActionType.CALC_WRITE, {**batch.params, "save": True})
+    saved_batch = Action(ActionType.WRITE_CELLS, {**batch.params, "save": True})
     history[0] = ActionRecord(saved_batch, True)
-    assert "同じ既存文書" in calc_readback_evidence(context)
+    assert "同じ既存文書" in cell_readback_evidence(context)
     history.insert(-1, ActionRecord(Action(ActionType.KEY_COMBO, {"keys": ["ctrl", "z"]}), True))
-    assert calc_readback_evidence(context) == ""
+    assert cell_readback_evidence(context) == ""
 
 
 async def test_fill_chunks_share_target_and_stop_after_first_unconfirmed_batch(
     desktop, monkeypatch
 ):
     desktop.table_memory.remember("Jobs", [[["Hours"], *[[str(i)] for i in range(70)]]])
-    desktop._windows.return_value[0]["title"] = "Work.ods — LibreOffice Calc"
+    desktop._windows.return_value[0].update(title="Budget", app_name="libreoffice-calc")
     desktop._tool.return_value = {"elements": [{"role": "table", "label": "Work", "visible": True}]}
     ref = next(r["ref"] for r in await desktop.observe() if r["action"] == "table_fill")
     batch = AsyncMock(side_effect=["", DriverError("window changed")])
-    monkeypatch.setattr(desktop, "_write_batch", batch)
+    monkeypatch.setattr(desktop.cell_writers[0], "write_batch", batch)
     with pytest.raises(DriverError, match="window changed"):
         await desktop.fill_query(ref, "select c1 from t1 order by rowid", "A2", [], True)
     assert batch.await_count == 2
@@ -207,13 +245,20 @@ async def test_fill_chunks_share_target_and_stop_after_first_unconfirmed_batch(
         await desktop.fill_query(ref, "select c1 from t1", "A2", [], True)
 
 
-async def test_text_report_rejects_switched_window(desktop):
+@pytest.mark.parametrize("changed", ["window", "editor", "no_focus"])
+async def test_text_report_requires_same_focused_editor(desktop, changed):
     desktop.table_memory.remember("Jobs", [[["Site", "Hours"], ["Depot", "5"]]])
-    desktop._windows.return_value[0]["title"] = "Report.txt - Mousepad"
+    desktop._windows.return_value[0]["title"] = "Draft"
+    desktop._inspect_window.return_value = {"editor": "/widget/123"}
     ref = next(r["ref"] for r in await desktop.observe() if r["action"] == "table_type")
     assert await desktop.render_table(ref, "select * from t1", " | ") == "Depot | 5"
     ref = next(r["ref"] for r in await desktop.observe() if r["action"] == "table_type")
-    desktop._active.return_value = 17
+    if changed == "window":
+        desktop._active.return_value = 17
+    else:
+        desktop._inspect_window.return_value = (
+            {"editor": "/widget/456"} if changed == "editor" else {}
+        )
     with pytest.raises(DriverError):
         await desktop.render_table(ref, "select * from t1", " | ")
 
