@@ -638,7 +638,7 @@ class OpenAICompatProvider(LLMProvider):
         self,
         model: str = "gpt-4o",
         api_key: str | None = None,
-        max_tokens: int = 1500,
+        max_tokens: int | None = None,
         temperature: float = 0.0,
         base_url: str | None = None,
         default_headers: dict[str, str] | None = None,
@@ -1212,6 +1212,7 @@ ID: {subtask.id}
 
         max_retries = 3
         empty_count = 0
+        operation = json_schema["name"] if json_schema else "json"
         for attempt in range(max_retries):
             try:
                 kwargs: dict[str, Any] = {
@@ -1229,10 +1230,11 @@ ID: {subtask.id}
                         },
                     ],
                 }
-                if self._completion_limit_only:
-                    kwargs["max_completion_tokens"] = self._max_tokens
-                else:
-                    kwargs.update(max_tokens=self._max_tokens, temperature=self._temperature)
+                if self._max_tokens is not None:
+                    field = "max_completion_tokens" if self._completion_limit_only else "max_tokens"
+                    kwargs[field] = self._max_tokens
+                if not self._completion_limit_only:
+                    kwargs["temperature"] = self._temperature
                 if use_schema:
                     kwargs["response_format"] = {
                         "type": "json_schema",
@@ -1252,8 +1254,23 @@ ID: {subtask.id}
                     self._record_usage(response)
                     if budget is not None:
                         budget.record_usage(getattr(response, "usage", None))
-                text = response.choices[0].message.content or ""
-                if not text:
+                choice = response.choices[0]
+                text = choice.message.content or ""
+                reason = getattr(choice, "finish_reason", None)
+                if reason == "length" or not text:
+                    usage = getattr(response, "usage", None)
+                    details = getattr(usage, "completion_tokens_details", None)
+                    logger.warning(
+                        "Incomplete model response: operation=%s finish_reason=%s "
+                        "limit=%s completion_tokens=%s reasoning_tokens=%s",
+                        operation,
+                        reason,
+                        self._max_tokens,
+                        getattr(usage, "completion_tokens", None),
+                        getattr(details, "reasoning_tokens", None),
+                    )
+                    if reason == "length":
+                        raise ValueError("モデルが出力上限に到達しました")
                     empty_count += 1
                     raise ValueError("応答が空です")
 
@@ -1271,9 +1288,7 @@ ID: {subtask.id}
                 if attempt == max_retries - 1:
                     if empty_count >= max_retries:
                         raise ModelResponseError(
-                            "応答が空です（空応答が連続）。モデルが画像付き"
-                            "structured outputに対応していない可能性があります。"
-                            "LLM_MODEL の変更を検討してください"
+                            "応答が空です（空応答が連続）。終了理由は診断ログを確認してください"
                         ) from e
                     raise ModelResponseError(str(e)) from e
                 # 一時不調の可能性があるため待ってから再試行する
