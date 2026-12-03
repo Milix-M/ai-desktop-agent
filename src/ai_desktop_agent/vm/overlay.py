@@ -105,6 +105,7 @@ def add_coordinate_overlay(
         height=h,
         timestamp=screenshot.timestamp,
         frame_number=screenshot.frame_number,
+        unannotated_bytes=screenshot.content_bytes,
     )
 
 

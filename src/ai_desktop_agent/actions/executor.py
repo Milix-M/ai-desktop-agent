@@ -65,7 +65,7 @@ class ActionExecutor:
     async def _release_held_key(self, action: Action) -> None:
         if action.action_type == ActionType.KEY_HOLD:
             try:
-                await asyncio.to_thread(self._backend.key_up, action.params["key"])
+                await run_display_call(self._backend.key_up, action.params["key"])
             except Exception:
                 logger.exception("中断した長押しキーの解放に失敗")
 
@@ -182,25 +182,27 @@ class ActionExecutor:
         min_stable_frames = 2
         stable_count = 0
         prev_hash = ""
-        elapsed = 0.0
+        deadline = time.monotonic() + timeout
 
-        while elapsed < timeout:
+        while time.monotonic() < deadline:
             ss, raw = await run_display_call(self._capture_stable)
             current_hash = self._image_hash(ss.image_bytes)
 
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if prev_hash and current_hash == prev_hash:
                 stable_count += 1
                 if stable_count >= min_stable_frames:
-                    logger.debug("画面が安定 (wait_for_still: %.1fs)", elapsed)
+                    logger.debug("画面が安定 (wait_for_still: %.1fs)", timeout - remaining)
                     return ss if raw else None
             else:
                 stable_count = 0
 
             prev_hash = current_hash
-            await asyncio.sleep(check_interval)
-            elapsed += check_interval
+            await asyncio.sleep(min(check_interval, remaining))
 
-        logger.debug("wait_for_still がタイムアウト (%.1fs経過)", timeout)
+        logger.debug("wait_for_still がタイムアウト (上限 %.1fs)", timeout)
 
     # ── 画像ユーティリティ ─────────────────────────────
 

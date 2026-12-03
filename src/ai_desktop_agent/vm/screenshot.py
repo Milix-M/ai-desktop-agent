@@ -31,6 +31,13 @@ class Screenshot:
     timestamp: float = 0.0
     frame_number: int = 0
 
+    # Same exposure, before rendering the coordinate grid or cursor.
+    unannotated_bytes: bytes | None = dataclasses.field(default=None, repr=False, compare=False)
+
+    @property
+    def content_bytes(self) -> bytes:
+        return self.unannotated_bytes if self.unannotated_bytes is not None else self.image_bytes
+
     # ── ユーティリティ ─────────────────────────────────────
 
     def with_overlay(

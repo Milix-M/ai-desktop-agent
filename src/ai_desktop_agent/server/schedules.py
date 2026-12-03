@@ -72,6 +72,11 @@ class DisposableRun(BaseModel):
         return "task-" + self.token
 
 
+_SELECT_SCHEDULES = """SELECT s.*, EXISTS (
+    SELECT 1 FROM disposable_runs r WHERE r.schedule_id=s.id AND r.due=s.next_run
+) AS preparing FROM schedules s"""
+
+
 class Scheduler:
     def __init__(
         self,
@@ -172,7 +177,7 @@ class Scheduler:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM cancelled_schedules WHERE id=?", (item.id,)).fetchone():
                 raise HTTPException(410, "この予約は削除されています")
-            row = conn.execute("SELECT * FROM schedules WHERE id=?", (item.id,)).fetchone()
+            row = conn.execute(_SELECT_SCHEDULES + " WHERE s.id=?", (item.id,)).fetchone()
             if row:
                 existing = Schedule(**row)
                 if any(
@@ -202,9 +207,7 @@ class Scheduler:
     async def list_all(self):
         rows = await run_display_call(
             self._query,
-            """SELECT s.*, EXISTS (
-                SELECT 1 FROM disposable_runs r WHERE r.schedule_id=s.id AND r.due=s.next_run
-            ) AS preparing FROM schedules s ORDER BY next_run IS NULL, next_run, run_at DESC""",
+            _SELECT_SCHEDULES + " ORDER BY next_run IS NULL, next_run, run_at DESC",
         )
         return [Schedule(**row) for row in rows]
 

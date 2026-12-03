@@ -249,3 +249,34 @@ async def test_closing_after_an_outcome_is_saved_preserves_the_original_run_resu
         else:
             await asyncio.gather(run, return_exceptions=True)
         await session.aclose()
+
+
+async def test_close_of_inline_run_does_not_wait_for_its_callers_remaining_work():
+    entered, after_run, caller_can_exit = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    llm = MockLLMProvider()
+
+    async def understand(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    llm.understand_instruction = understand
+    display = FakeDisplayBackend()
+    session = TaskSession(llm=llm, display=display, decision=None)
+
+    async def caller():
+        with pytest.raises(asyncio.CancelledError):
+            await session.run("文書を確認する")
+        after_run.set()
+        await caller_can_exit.wait()
+
+    owner = asyncio.create_task(caller())
+    await asyncio.wait_for(entered.wait(), 2)
+    closing = asyncio.create_task(session.aclose())
+    try:
+        await asyncio.wait_for(after_run.wait(), 2)
+        done, _ = await asyncio.wait([closing], timeout=0.2)
+        assert closing in done and not owner.done()
+        assert not display.is_connected
+    finally:
+        caller_can_exit.set()
+        await asyncio.gather(owner, closing)
