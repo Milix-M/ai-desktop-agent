@@ -186,3 +186,32 @@ def test_a_cursor_overlay_without_grid_exports_a_decodable_cropped_png_data_url(
     assert crop.timestamp == source.timestamp and crop.frame_number == source.frame_number
     with source.to_pil() as unchanged:
         assert unchanged.getpixel((60, 50)) == (31, 79, 113)
+
+
+async def test_click_uses_current_desktop_size_when_the_desktop_grows_before_zoom():
+    model = MockLLMProvider()
+    model.decide_next_action = AsyncMock(
+        side_effect=[
+            decision(ActionType.REGION_SELECT, x=280, y=20, width=120, height=80),
+            decision(ActionType.LEFT_CLICK, x=160, y=40),
+        ]
+    )
+    display = FakeDisplayBackend(screen_width=300, screen_height=200)
+    raw = frame(600, 400)
+    display.capture_raw = lambda: raw
+    session = TaskSession(llm=model, display=display, decision=None)
+    session.executor.wait_for_still = AsyncMock()
+    session.loop.start(Goal("Click the button on the resized desktop"))
+    session.loop.understanding_done()
+    session.loop.plan_ready([Subtask("target", "Click the button")])
+    try:
+        await session._execute_phase()
+        frames = [
+            call.kwargs["screenshot"].to_pil().size
+            for call in model.decide_next_action.await_args_list
+        ]
+        assert frames == [(300, 200), (240, 160)]
+        assert display.clicks == [{"button": 1, "x": 360, "y": 40}]
+        assert session.snapshot().actions[-1].params == {"x": 360, "y": 40}
+    finally:
+        await session.aclose()
