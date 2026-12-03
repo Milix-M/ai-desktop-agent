@@ -6,12 +6,19 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import replace
 
-from ai_desktop_agent.actions.primitives import validate_cells
 from ai_desktop_agent.agent.notebook import SourceLibrary
 from ai_desktop_agent.privacy import redact
-from ai_desktop_agent.vm.async_io import wait_for_worker
+from ai_desktop_agent.vm.calc import CalcCellWriter
+from ai_desktop_agent.vm.cua_target import (
+    STALE,
+    UNCERTAIN,
+    CellWriter,
+    DriverError,
+    SheetTarget,
+    Target,
+)
 from ai_desktop_agent.vm.table_memory import TableMemory
 
 logger = logging.getLogger(__name__)
@@ -28,26 +35,10 @@ ROLES = {
     "link",
     "combo box",
 }
-STALE = "対象が変わりました。最新の画面で操作先を選び直してください。"
-UNCERTAIN = "操作結果を確認できません。再操作の前に最新の画面で結果を確認してください。"
-
-
-class DriverError(RuntimeError):
-    pass
-
-
-@dataclass(frozen=True)
-class Target:
-    action: str
-    pid: int
-    window: int
-    label: str
-    role: str
-    token: str = ""
 
 
 class CuaDesktop:
-    def __init__(self, container_id: str):
+    def __init__(self, container_id: str, *, cell_writers: tuple[CellWriter, ...] | None = None):
         if not re.fullmatch(r"[0-9a-f]{64}", container_id):
             raise ValueError("Cua Driverにはコンテナの完全なIDが必要です")
         self.container_id = container_id
@@ -63,7 +54,9 @@ class CuaDesktop:
         self.workspace_receipt = ""
         self.moved_files = {}
         self.workspace_preview = ""
-        self.calc_available = True
+        self.cell_writers = (
+            (CalcCellWriter(container_id),) if cell_writers is None else cell_writers
+        )
         self.slow_window = None
         self.tree_retry_at = 0.0
         self.discovery_timeouts = 0
@@ -173,12 +166,20 @@ class CuaDesktop:
                     tree_format="elements",
                     max_elements=400,
                 )
+        except DriverError:
+            return {}  # The document reader can still inspect this window.
         except (TimeoutError, ValueError, ConnectionError) as exc:
             # Keep the independently observed window list, drop the outstanding MCP reply.
             self.slow_window, self.tree_retry_at = identity, time.monotonic() + 20
             logger.info("画面要素の取得を一時見送り: %s", type(exc).__name__)
             await self._disconnect()
             return {}
+
+    def _sheet_target(self, front, elements) -> SheetTarget | None:
+        for writer in self.cell_writers:
+            if sheet := writer.sheet_target(front, elements):
+                return sheet
+        return None
 
     async def observe(self) -> list[dict]:
         self.invalidate()
@@ -208,31 +209,25 @@ class CuaDesktop:
                         for name in ("workspace_read", "workspace_move")
                     )
                 state = await self._read_tree(front)
-                if front["title"].endswith("Mozilla Firefox"):
-                    await self._capture_tables(front)
-                sheets = [
-                    row["label"]
-                    for row in state.get("elements", [])
-                    if row.get("role") == "table"
-                    and row.get("visible", True)
-                    and isinstance(row.get("label"), str)
-                    and row["label"]
-                ]
-                if (
-                    self.calc_available
-                    and front["title"].endswith("LibreOffice Calc")
-                    and len(sheets) == 1
+                elements = state.get("elements", [])
+                snapshot = await self._inspect_window(front["pid"], active)
+                if generation != self.generation:
+                    return []
+                if isinstance(snapshot.get("document"), str) and isinstance(
+                    snapshot.get("tables"), list
                 ):
-                    items.append(
-                        Target(
-                            "calc_write",
-                            front["pid"],
-                            active,
-                            sheets[0],
-                            "table",
-                            front["title"],
-                        )
+                    self.sources.remember(
+                        snapshot["document"],
+                        front["title"],
+                        snapshot.get("paragraphs"),
+                        snapshot.get("clipped"),
                     )
+                    self.table_memory.remember(
+                        front["title"], snapshot["tables"], document=snapshot["document"]
+                    )
+                sheet = self._sheet_target(front, elements)
+                if sheet:
+                    items.append(sheet)
                 if self.sources.documents:
                     items.append(
                         Target("source_read", front["pid"], active, "取得済みの文章", "document")
@@ -241,25 +236,18 @@ class CuaDesktop:
                     items.append(
                         Target("table_query", front["pid"], active, "取得済みの表", "table")
                     )
-                    if front["title"].endswith(" - Mousepad"):
-                        items.append(
-                            Target("table_type", front["pid"], active, front["title"], "document")
-                        )
-                    calc = next((item for item in items if item.action == "calc_write"), None)
-                    if calc:
+                    editor = snapshot.get("editor")
+                    if isinstance(editor, str) and editor:
                         items.append(
                             Target(
-                                "table_fill",
-                                calc.pid,
-                                calc.window,
-                                calc.label,
-                                calc.role,
-                                calc.token,
+                                "table_type", front["pid"], active, front["title"], "text", editor
                             )
                         )
+                    if sheet:
+                        items.append(replace(sheet, action="table_fill"))
                 elements = [
                     row
-                    for row in state.get("elements", [])
+                    for row in elements
                     if row.get("role") in ROLES
                     and row.get("frame")
                     and row.get("actions")
@@ -309,48 +297,43 @@ class CuaDesktop:
             for ref, item in self.targets.items()
         ]
 
-    async def _capture_tables(self, front):
-        proc = await asyncio.create_subprocess_exec(
-            "docker",
-            "exec",
-            "-u",
-            "agent",
-            self.container_id,
-            "/usr/local/bin/read-gui-tables",
-            str(front["pid"]),
-            str(front["window_id"]),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+    async def _inspect_window(self, pid, window, *, editor_only=False) -> dict:
+        # Optional guest support. A missing helper or an unreadable window leaves
+        # the independently observed controls and normal GUI actions available.
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "docker",
+                "exec",
+                "-u",
+                "agent",
+                self.container_id,
+                "/usr/local/bin/read-gui-tables",
+                str(pid),
+                str(window),
+                *(["editor"] if editor_only else []),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError:
+            return {}
         try:
             async with asyncio.timeout(6):
-                data = await proc.stdout.readexactly(256001)
+                await proc.stdout.readexactly(256001)
         except asyncio.IncompleteReadError as exc:
-            data = exc.partial
+            with contextlib.suppress(ValueError, RecursionError):
+                snapshot = json.loads(exc.partial)
+                if isinstance(snapshot, dict):
+                    return snapshot
         except TimeoutError:
-            return
+            pass
         finally:
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
+            while await proc.stdout.read(65536):
+                pass
             await proc.wait()
-        if len(data) <= 256000:
-            with contextlib.suppress(ValueError, UnicodeError):
-                rows = json.loads(data)
-                if (
-                    isinstance(rows, dict)
-                    and isinstance(rows.get("document"), str)
-                    and isinstance(rows.get("tables"), list)
-                ):
-                    self.sources.remember(
-                        rows["document"],
-                        front["title"],
-                        rows.get("paragraphs"),
-                        rows.get("clipped"),
-                    )
-                    self.table_memory.remember(
-                        front["title"], rows["tables"], document=rows["document"]
-                    )
+        return {}
 
     def _consume(self, action: str, ref: str) -> Target:
         target = self.targets.get(ref)
@@ -496,114 +479,32 @@ class CuaDesktop:
     async def render_table(self, ref, sql, separator):
         target = self._consume("table_type", ref)
         text = self.table_memory.render(sql, separator)
-        if await self._active() != target.window:
+        snapshot = await self._inspect_window(target.pid, target.window, editor_only=True)
+        if snapshot.get("editor") != target.token or await self._active() != target.window:
             raise DriverError(STALE)
         return text
 
+    def _consume_sheet(self, action, ref) -> SheetTarget:
+        target = self._consume(action, ref)
+        if not isinstance(target, SheetTarget):
+            raise DriverError(STALE)
+        return target
+
     async def write_cells(self, ref: str, cells: list[dict], *, save: bool = False):
-        target = self._consume("calc_write", ref)
-        return await self._write_batch(target, cells, save)
+        target = self._consume_sheet("write_cells", ref)
+        return await target.writer.write_batch(target, cells, save)
 
     async def fill_query(self, ref, sql, start, formulas, save):
-        target = self._consume("table_fill", ref)
+        target = self._consume_sheet("table_fill", ref)
         cells = self.table_memory.cells(sql, start, formulas)
         for offset in range(0, len(cells), 32):
-            await self._write_batch(target, cells[offset : offset + 32], save)
+            await target.writer.write_batch(target, cells[offset : offset + 32], save)
         note = (
             f"{cells[0]['address']}〜{cells[-1]['address']}"
             f" の{len(cells)}セルを照合済み。保存要求={save}"
         )
         self.table_memory.last_result = note
         return note
-
-    async def _write_batch(self, target, cells, save):
-        validate_cells(cells)
-        proc = None
-        confirmed = 0
-        reason = UNCERTAIN
-        try:
-            async with asyncio.timeout(38):
-                proc = await asyncio.create_subprocess_exec(
-                    "docker",
-                    "exec",
-                    "-i",
-                    "-u",
-                    "agent",
-                    self.container_id,
-                    "/usr/local/bin/start-calc-cells",
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                    limit=16384,
-                )
-
-                async def exchange(value):
-                    proc.stdin.write((json.dumps(value) + "\n").encode())
-                    await proc.stdin.drain()
-                    return await proc.stdout.readline()
-
-                version = await exchange([target.pid, target.window, target.label, target.token])
-                if version not in {b"ready\n", b"ready-2\n"}:
-                    if await proc.wait() == 127:
-                        self.calc_available = False  # A desktop image from before calc_write.
-                    raise DriverError(STALE)
-                for cell in cells:
-                    reply = await exchange(cell)
-                    if reply != b"ok\n":
-                        reason = {
-                            b"formula error\n": "数式の計算結果がエラーです。",
-                            b"display differs\n": "セルの表示値が指定値と異なります。",
-                            b"editor differs\n": "編集欄の内容が指定値と異なります。",
-                            b"ambiguous target or pending edit\n": "編集中のセルを確認。",
-                        }.get(reply, UNCERTAIN)
-                        raise DriverError(UNCERTAIN)
-                    confirmed += 1
-                if save and await exchange({"save": True}) != b"ok\n":
-                    raise DriverError(UNCERTAIN)
-                addresses = {c["address"] for c in cells if c["value"].startswith("=")}
-                if version == b"ready-2\n" and addresses:
-                    raw = await exchange({"read_results": True})
-                    try:
-                        values = json.loads(raw)
-                    except ValueError:
-                        return ""
-                    if isinstance(values, dict) and values.keys() <= addresses:
-                        values = {
-                            k: v
-                            for k, v in values.items()
-                            if isinstance(v, str) and 0 < len(v) <= 80
-                        }
-                        if values:
-                            return redact(
-                                f"Calc {target.token[:100]} / {target.label[:100]} 数式の表示値 "
-                                + json.dumps(values, ensure_ascii=False, separators=(",", ":"))
-                            )
-                return ""
-        except (OSError, ValueError, TimeoutError, DriverError) as exc:
-            if confirmed < len(cells):
-                raise DriverError(
-                    f"{reason}{confirmed}/{len(cells)}セルを確認済み。{cells[confirmed]['address']}から先を画面で確認してください。"
-                ) from exc
-            raise DriverError(
-                f"{confirmed}セルを照合済みです。保存状態を画面で確認してください。"
-            ) from exc
-        finally:
-            if proc is not None:
-                # Closing the input prevents the guest from starting another cell. Drain the
-                # current bounded edit before releasing this task's display reservation.
-                proc.stdin.close()
-                await wait_for_worker(asyncio.create_task(self._finish_edit(proc)))
-
-    @staticmethod
-    async def _finish_edit(proc):
-        try:
-            # The guest's own hard deadline is 40s (+1s to kill). Killing only the
-            # local docker CLI earlier could leave the last cell editing a reassigned VM.
-            await asyncio.wait_for(proc.communicate(), 43)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            await proc.communicate()
 
     async def _disable(self):
         self.disabled = True

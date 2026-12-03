@@ -32,7 +32,7 @@ Docker Engine（API 1.48以降）、Docker Compose 2.34.0以降、画像入力�
 | --- | --- |
 | 指示を送る、途中で手動入力する、結果を保存する | [タスクの操作と履歴](docs/tasks.md) |
 | 日時を指定する、繰り返す、画面を起動せず予約を実行する | [予約管理とヘッドレス起動](docs/schedules.md) |
-| Calcに入力する、複数の表を照合する、ファイルを仕分ける | [XfceでCua Driverを使う](docs/desktop-tools.md) |
+| 画面上の文書や表を読む、セルに入力する、ファイルを仕分ける | [XfceでCua Driverを使う](docs/desktop-tools.md) |
 | 外部ツールから依頼する、終了通知を受け取る | [MCPとWebhook](docs/task-integrations.md) |
 
 作業環境はXfceコンテナ、QEMU VM、Android-x86に対応しています。[環境の選び方と実行上限](docs/configuration.md)・[Androidの準備](android/README.md)・[ホームのバックアップと復元](docs/workspace-backups.md)

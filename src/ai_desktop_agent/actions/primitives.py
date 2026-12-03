@@ -25,7 +25,8 @@ class ActionType(Enum):
     TABLE_TYPE = "table_type"
     TABLE_QUERY = "table_query"
     TABLE_FILL = "table_fill"
-    CALC_WRITE = "calc_write"
+    WRITE_CELLS = "write_cells"
+    CALC_WRITE = WRITE_CELLS  # Compatibility with callers using the old enum member.
     ELEMENT_CLICK = "element_click"
     FOCUS_WINDOW = "focus_window"
     MOUSE_MOVE = "mouse_move"
@@ -56,6 +57,12 @@ class ActionType(Enum):
 
     # VM操作（ユーザー許可制）
     VM_RESTART = "vm_restart"  # VM再起動（allow_vm_restart 時のみ実行）
+
+    @classmethod
+    def _missing_(cls, value):
+        if value == "calc_write":  # Actions recorded before the capability was renamed.
+            return cls.WRITE_CELLS
+        return None
 
 
 # 全アクション種別リスト（テスト用）
@@ -88,7 +95,7 @@ CUA_ACTIONS = frozenset(
     {
         ActionType.ELEMENT_CLICK,
         ActionType.FOCUS_WINDOW,
-        ActionType.CALC_WRITE,
+        ActionType.WRITE_CELLS,
         ActionType.WORKSPACE_READ,
         ActionType.WORKSPACE_MOVE,
         ActionType.SOURCE_READ,
@@ -141,7 +148,7 @@ _REQUIRED_PARAMS: dict[ActionType, set[str]] = {
     ActionType.TABLE_TYPE: {"ref", "sql", "separator"},
     ActionType.TABLE_QUERY: {"ref", "sql"},
     ActionType.TABLE_FILL: {"ref", "sql", "start", "formulas", "save"},
-    ActionType.CALC_WRITE: {"ref", "cells"},
+    ActionType.WRITE_CELLS: {"ref", "cells"},
     ActionType.FOCUS_WINDOW: {"ref"},
     ActionType.MOUSE_MOVE: {"x", "y"},
     ActionType.LEFT_CLICK: {"x", "y"},
@@ -165,7 +172,7 @@ _REQUIRED_PARAMS: dict[ActionType, set[str]] = {
 
 # アクション種別ごとの任意パラメータ
 _OPTIONAL_PARAMS: dict[ActionType, set[str]] = {
-    ActionType.CALC_WRITE: {"save"},
+    ActionType.WRITE_CELLS: {"save"},
     ActionType.LEFT_CLICK: set(),
     ActionType.RIGHT_CLICK: set(),
     ActionType.MIDDLE_CLICK: set(),
@@ -195,7 +202,7 @@ _ACTION_NAMES: dict[ActionType, str] = {
     ActionType.TABLE_TYPE: "照会結果をテキスト入力",
     ActionType.TABLE_QUERY: "読み取った表を集計",
     ActionType.TABLE_FILL: "集計結果をシートに記入",
-    ActionType.CALC_WRITE: "Calcのセルに入力",
+    ActionType.WRITE_CELLS: "セルに入力",
     ActionType.FOCUS_WINDOW: "ウィンドウ切替",
     ActionType.MOUSE_MOVE: "マウス移動",
     ActionType.LEFT_CLICK: "左クリック",
@@ -338,7 +345,7 @@ class Action:
             or type(params["save"]) is not bool
         ):
             raise ValueError("表の入力指定が不正です")
-        if self.action_type == ActionType.CALC_WRITE:
+        if self.action_type == ActionType.WRITE_CELLS:
             validate_cells(params["cells"])
             if type(params.get("save", False)) is not bool:
                 raise ValueError("saveは真偽値で指定してください")

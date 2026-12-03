@@ -156,6 +156,10 @@ class DisplayBackend(ABC):
         """テキストを入力する（ペースト使用）。"""
         ...
 
+    def paste_text(self, text: str) -> None:
+        """Insert literal text, including tabs and newlines, into the current editor."""
+        self.type_text(text)
+
     def key_combo(self, keys: list[str]) -> None:
         """キーコンビネーション（デフォルト実装: 全部down → 逆順up）。"""
         with ExitStack() as held:

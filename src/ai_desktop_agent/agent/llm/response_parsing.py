@@ -158,7 +158,7 @@ def format_action_history(history: list[ActionRecord]) -> str:
         params = record.action.params
         if record.action.action_type == ActionType.TYPE and len(params["text"]) > 80:
             params = {"text": f"（{len(params['text'])}文字）"}
-        if record.action.action_type == ActionType.CALC_WRITE and record.success:
+        if record.action.action_type == ActionType.WRITE_CELLS and record.success:
             params = {
                 "照合済みセル": [cell["address"] for cell in params["cells"]],
                 "保存要求送信済み": params.get("save", False),

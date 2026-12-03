@@ -176,12 +176,15 @@ class TestOpenAICompatProvider:
             await provider.decide_next_action(*args, **options)
             assert "element_click" not in str(provider._call.await_args.args[1])
 
-    async def test_calc_batch_schema_and_response(self, provider):
-        targets = [{"action": "calc_write", "ref": "4.3", "role": "table", "label": "Sheet Sales"}]
+            system = provider._call.await_args.kwargs["system_prompt"]
+            assert "write_cells" not in system and "Calc" not in system and "Mousepad" not in system
+
+    async def test_cell_batch_schema_and_response(self, provider):
+        targets = [{"action": "write_cells", "ref": "4.3", "role": "table", "label": "Sheet Sales"}]
         cells = [{"address": "B2", "value": "120"}, {"address": "D2", "value": "=B2*2"}]
         provider._call = AsyncMock(
             return_value={
-                "action": {"action_type": "calc_write", "params": {"ref": "4.3", "cells": cells}}
+                "action": {"action_type": "write_cells", "params": {"ref": "4.3", "cells": cells}}
             }
         )
         decision = await provider.decide_next_action(

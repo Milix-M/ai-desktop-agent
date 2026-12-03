@@ -29,16 +29,7 @@ _SCHEMA_UNDERSTAND = {
         "properties": {
             "intent": {
                 "type": "string",
-                "enum": [
-                    "open_application",
-                    "close_application",
-                    "web_browsing",
-                    "text_editing",
-                    "file_management",
-                    "system_operation",
-                    "spreadsheet_creation",
-                    "unknown",
-                ],
+                "description": "利用者が達成したい操作を簡潔に表す文字列",
             },
             "target_application": {
                 "anyOf": [{"type": "string"}, {"type": "null"}],

@@ -28,7 +28,9 @@ class TestActionType:
 
     def test_all_types_are_unique(self):
         """値の重複がないこと。"""
-        values = [member.value for member in ActionType.__members__.values()]
+        values = [
+            member.value for name, member in ActionType.__members__.items() if name != "CALC_WRITE"
+        ]
         assert len(values) == len(set(values))
 
     def test_subtask_complete_exists(self):
@@ -167,7 +169,7 @@ class TestAllActionTypesValid:
             "formulas": [],
             "save": True,
         },
-        ActionType.CALC_WRITE: {"ref": "1.2", "cells": [{"address": "B2", "value": "=1+1"}]},
+        ActionType.WRITE_CELLS: {"ref": "1.2", "cells": [{"address": "B2", "value": "=1+1"}]},
         ActionType.RIGHT_CLICK: {"x": 0, "y": 0},
         ActionType.DOUBLE_CLICK: {"x": 0, "y": 0},
         ActionType.MIDDLE_CLICK: {"x": 0, "y": 0},
@@ -213,4 +215,12 @@ class TestAllActionTypesValid:
 )
 def test_calc_batch_validates_all_cells_before_input(cells):
     with pytest.raises(ValueError):
-        Action(ActionType.CALC_WRITE, {"ref": "3.1", "cells": cells})
+        Action(ActionType.WRITE_CELLS, {"ref": "3.1", "cells": cells})
+
+
+def test_legacy_calc_write_decodes_as_a_verified_cell_write():
+    kind = ActionType("calc_write")
+    assert kind is ActionType.CALC_WRITE is ActionType.WRITE_CELLS
+    assert kind.value == "write_cells"
+    with pytest.raises(ValueError):
+        Action(kind, {"ref": "1.2", "cells": []})

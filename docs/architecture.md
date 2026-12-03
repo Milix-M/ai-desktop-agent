@@ -28,6 +28,8 @@ flowchart LR
 
 通常はLLMが指示を解釈し、次の操作、完了、失敗後の対応を判断します。決定モデルを有効にすると、サブタスクの完了と回復方法は決定モデルが判断します。完了の判定結果が中間帯にある場合や応答が不正な場合は、残りの予算内でLLMに判断を戻します。[指示文](../src/ai_desktop_agent/agent/llm/prompts.py)・[モデルへの送信と再試行](../src/ai_desktop_agent/agent/llm/chat_transport.py)・[決定モデルの設定と評価](research/clef.md)
 
+クリックやキー入力は、どのアプリでも共通です。Xfceでは、前面のウィンドウが公開する文書・表・編集欄から利用できる操作を決め、その画面で使える参照と操作方法をモデルに渡します。セル編集のようにアプリ固有の手順で結果を照合する場合は、対応する実装が対象を確認します。[画面の観測](../src/ai_desktop_agent/vm/cua.py)・[モデルに渡す操作](../src/ai_desktop_agent/agent/llm/target_tools.py)・[Calcのセル照合](../src/ai_desktop_agent/vm/calc.py)
+
 モデルの再試行や決定モデルの呼び出しも同じ実行予算を使います。手動入力待ちではモデルへの画面送信を止め、利用者が再開を許可した後で次の画面を取得します。[実行予算](../src/ai_desktop_agent/agent/budget.py)
 
 ## VM操作
