@@ -100,6 +100,9 @@ def build_verify_cases(
                 if type(label_item.get("label")) is not bool:
                     raise ValueError(f"{case_id}のlabelはtrueまたはfalseで指定してください")
                 label, weak = label_item["label"], False
+            elif type(a.get("verification_success")) is bool:
+                # The run's verdict is recorded per declaration; human labels still take priority.
+                label, weak = a["verification_success"], True
             else:
                 # 弱ラベル：全体成功なら達成、失敗なら当該宣言以降の失敗有無で推定
                 later_fail = any(

@@ -131,6 +131,7 @@ class StoredAction:
     confidence: float = 1.0
     subtask_description: str | None = None
     expected_outcome: str | None = None
+    verification_success: bool | None = None
 
 
 @dataclasses.dataclass
@@ -287,6 +288,7 @@ class TaskRecord:
                     "reasoning": (str,),
                     "subtask_description": (str, type(None)),
                     "expected_outcome": (str, type(None)),
+                    "verification_success": (bool, type(None)),
                 },
             )
             _validate_numbers(action, ("duration_ms", "at", "confidence"))

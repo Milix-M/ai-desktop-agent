@@ -200,6 +200,7 @@ class ActionRecord:
     at: float = field(default_factory=time.time)
     subtask_description: str | None = None
     expected_outcome: str | None = None
+    verification_success: bool | None = None
 
 
 @dataclass
@@ -222,6 +223,7 @@ class AgentContext:
 
     # サブタスクごとのリトライカウント
     retry_counts: dict[str, int] = field(default_factory=dict)
+    subtask_action_start: int = 0
 
     @property
     def current_subtask(self) -> Subtask | None:
@@ -237,6 +239,7 @@ class AgentContext:
 
     def advance_subtask(self) -> Subtask | None:
         """次のサブタスクに進む。最後のサブタスクを超えたら None。"""
+        self.subtask_action_start = len(self.action_history)
         self.current_subtask_index += 1
         return self.current_subtask
 
