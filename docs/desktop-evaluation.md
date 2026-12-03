@@ -11,7 +11,7 @@
 
 ## 実行する
 
-DockerとREADMEの開発環境が必要になる。各試行は専用ネットワーク付きの新しいコンテナで行い、CPU上限を2個分、メモリ上限を2 GiB、プロセスとスレッドの合計を1024までとする。スワップは使わない。評価条件を固定するため、`DESKTOP_*`の上限設定は使わない。決定モデルはnoneに固定する。操作前のファイル内容や名前が初期状態と一致しなければ、モデルを呼ばず準備エラーにする。
+Dockerと[開発環境](testing.md#開発環境を準備する)を用意する。各試行は専用ネットワーク付きの新しいコンテナで行い、CPU上限を2個分、メモリ上限を2 GiB、プロセスとスレッドの合計を1024までとする。スワップは使わない。評価条件を固定するため、`DESKTOP_*`の上限設定は使わない。決定モデルはnoneに固定する。操作前のファイル内容や名前が初期状態と一致しなければ、モデルを呼ばず準備エラーにする。
 
 ```bash
 docker build -t ai-desktop-agent-desktop-eval desktop
@@ -24,7 +24,7 @@ uv run python scripts/eval_desktop.py --mode scripted --out data/evaluations/scr
 uv run --env-file .env python scripts/eval_desktop.py --mode model --out data/evaluations/model-1
 ```
 
-出力先は未作成のディレクトリを指定する。課題は`--cases text-edit file-rename`、繰り返しは`--repeats 3`で選ぶ。既定の上限は1試行300秒・60送信・入出力合計30000トークンで、`--max-seconds`・`--max-requests`・`--max-tokens`で変えられる。実際の上限は`report.json`の`limits_per_attempt`で確認する。費用上限はREADMEの`TASK_MAX_COST_USD`と単価設定を使う。
+出力先は未作成のディレクトリを指定する。課題は`--cases text-edit file-rename`、繰り返しは`--repeats 3`で選ぶ。既定の上限は1試行300秒・60送信・入出力合計30000トークンで、`--max-seconds`・`--max-requests`・`--max-tokens`で変えられる。実際の上限は`report.json`の`limits_per_attempt`で確認する。費用上限には `TASK_MAX_COST_USD` と[入力・出力の単価設定](configuration.md#実行上限を変える)を使う。
 
 ## 結果を読む
 

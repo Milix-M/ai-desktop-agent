@@ -1,12 +1,12 @@
 # HTTP APIとWebSocket
 
-既定の接続先は `http://127.0.0.1:8081` です。APIクライアントは `Authorization: Bearer <接続キー>` を送ります。ブラウザはログイン時に発行されたCookieを使います。API・状態通知・画面配信には認証が必要です。生存確認とログインには接続前でもアクセスできます。[ルートとリクエスト型](../src/ai_desktop_agent/server/app.py)
+既定の接続先は `http://127.0.0.1:8081` です。APIクライアントは `Authorization: Bearer <接続キー>` を送ります。ブラウザはログイン時に発行されたCookieを使います。API・状態通知・画面配信には認証が必要です。ログイン前でも生存確認とログインは利用できます。[ルート一覧](../src/ai_desktop_agent/server/routes)・[リクエストと応答の型](../src/ai_desktop_agent/server/api_models.py)
 
 ## タスクと結果
 
 | 方法とパス | 用途 |
 | --- | --- |
-| `POST /tasks` | `instruction` に指示を指定します。`vm_id` で対象を選び、実行中なら投入を断る場合は `replace_running=false` を指定します。 |
+| `POST /tasks` | `instruction` に指示を指定します。`vm_id` で対象を選び、既定では実行中のタスクを置き換えます。置き換えを許可しない場合は `replace_running=false` を指定すると、実行中の環境には409を返します。手動入力待ちのタスクは置き換えられません。 |
 | `GET /tasks/current` | 現在の状態を取得します。`vm_id` で環境を絞れます。 |
 | `POST /tasks/current/pause`、`POST /tasks/current/resume`、`POST /tasks/current/stop` | タスクを一時停止・再開・停止します。`session_id` を添えると対象の切り替わりを検出して409を返します。 |
 | `GET /tasks`、`GET /tasks/{task_id}` | 履歴一覧と、操作・判断・実行結果を含む詳細を取得します。 |

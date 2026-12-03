@@ -13,9 +13,9 @@ docker build -t ai-desktop-agent-frontend-smoke frontend
 RUN_DESKTOP_SMOKE=1 uv run --frozen pytest -m desktop_integration tests/integration/
 ```
 
-実行には5種類すべてのイメージが必要です。`RUN_DESKTOP_SMOKE=1` がなければ実デスクトップ検査を、ブラウザがなければ手動入力のブラウザ検査をスキップします。CIはブラウザを確認し、対応下限のCompose 2.34.0を使います。
+通常の実デスクトップ検査には、上の5種類のイメージを使います。`RUN_DESKTOP_SMOKE=1` がなければ実デスクトップ検査を、ブラウザがなければ手動入力のブラウザ検査をスキップします。CIはブラウザを確認し、対応下限のCompose 2.34.0を使います。
 
-Firefoxの描画、VNC入力後のファイル内容（日本語・絵文字・長文）、手動入力からの再開、環境間の通信遮断、バックエンド再作成後の復旧、更新後のファイル保持とバックアップの復元を確認します。実LLMの判断精度、KVM上のゲスト起動、実Androidの動作は対象外です。[モデルを比較する手順](desktop-evaluation.md)を参照してください。
+Firefoxの描画、VNC入力後のファイル内容（日本語・絵文字・長文）、手動入力からの再開、環境間の通信遮断、バックエンド再作成後の復旧、更新後のファイル保持とバックアップの復元を確認します。実LLMの判断精度は定型作業の評価で、KVM上のLinux・Androidの起動は次節の手順で確認します。実機のAndroidはこの検査の対象外です。[モデルを比較する手順](desktop-evaluation.md)を参照してください。
 
 コンテナ内のPythonも測る場合は、ホストとバックエンドイメージのCPUアーキテクチャ・Python ABI・ソースを揃え、未使用の保存先を指定します。
 

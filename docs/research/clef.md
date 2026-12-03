@@ -1,6 +1,6 @@
 # Clef決定モデルの検討
 
-Clefとの連携は実装済みで、既定では無効となる。`DECISION_PROVIDER` でWorkers AIの `clef` とOpenRouter Decisions APIの `clef-openrouter` を選ぶ。OpenRouter経由ではLLM本体と別のAPIキーを使える。[意思決定層の設計](../architecture.md#意思決定層)を参照する。
+Clefとの連携は実装済みで、既定の設定では無効になっている。`DECISION_PROVIDER` でWorkers AIの `clef` とOpenRouter Decisions APIの `clef-openrouter` を選ぶ。OpenRouter経由ではLLM本体と別のAPIキーを使える。[意思決定層の設計](../architecture.md#意思決定層)を参照する。
 
 応答の型と確率分布を検査し、不正なら実行上限の範囲でLLMに切り替える。`decision_calls` には失敗・中断した試行も含む。
 
