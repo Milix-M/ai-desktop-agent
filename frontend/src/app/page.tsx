@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef, type ReactNode } from "react";
+import Link from "next/link";
 import VncViewer from "@/components/VncViewer";
 import { isVmReady } from "@/lib/vm-readiness";
 import SchedulePanel from "@/components/SchedulePanel";
@@ -387,6 +388,12 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     const initialSelection = selectionVersion.current;
     const serverVersion = generation.current.version;
     let disposed = false;
+    const linkedTask = new URLSearchParams(window.location.search).get("task");
+    if (linkedTask) {
+      navigationVersion.current++;
+      void showTaskDetail(linkedTask);
+      void refreshHistory();
+    }
     refreshVms();
     const vmTimer = setInterval(() => { if (!loadingVms.current) void refreshVms(); }, 15000);
     (async () => {
@@ -759,7 +766,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
         onStop={handleStopVm}
         onStart={handleStartVm}
         creating={creatingVm}
-        actions={sessionActions}
+        actions={<><Link className="schedule-nav" href="/schedules">予約管理</Link>{sessionActions}</>}
       />
       <div className="main-layout">
         {selectedVm?.status === "running" ? (

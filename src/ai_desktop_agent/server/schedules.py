@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from ai_desktop_agent.privacy import redact
-from ai_desktop_agent.server.submissions import key_digest
+from ai_desktop_agent.server.submissions import fingerprint, key_digest
 from ai_desktop_agent.server.vm_locks import AsyncKeyedLocks
 from ai_desktop_agent.server.vm_pool import ID_PREFIX
 from ai_desktop_agent.server.workspaces import IDENTIFIER_PATTERN
@@ -33,6 +33,9 @@ class ScheduleRequest(BaseModel):
     run_at: int = Field(gt=0, le=253402300799)
     interval: Literal[0, 86400, 604800] = 0
 
+    def creation_fingerprint(self) -> str:
+        return fingerprint(self.model_dump(include=set(ScheduleRequest.model_fields)))
+
     @model_validator(mode="after")
     def exactly_one_target(self):
         if (self.vm_kind is None) == (self.vm_id is None):
@@ -44,9 +47,16 @@ class CreateSchedule(ScheduleRequest):
     request_id: UUID | None = None
 
 
+class UpdateSchedule(ScheduleRequest):
+    revision: int = Field(ge=0)
+    paused: bool
+
+
 class Schedule(ScheduleRequest):
     id: str
     next_run: int | None
+    paused: bool = False
+    revision: int = 0
     preparing: bool = False
     last_task_id: str | None = None
     last_error: str | None = None
@@ -107,6 +117,14 @@ class Scheduler:
                 fields = "id,instruction,vm_id,run_at,interval,next_run,last_task_id,last_error"
                 db.execute(f"INSERT INTO schedules ({fields}) SELECT {fields} FROM fixed_schedules")
                 db.execute("DROP TABLE fixed_schedules")
+            columns = {r[1] for r in db.execute("PRAGMA table_info(schedules)")}
+            for field in ("paused", "revision"):
+                if field not in columns:
+                    db.execute(
+                        f"ALTER TABLE schedules ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0"
+                    )
+            if "creation_hash" not in columns:
+                db.execute("ALTER TABLE schedules ADD COLUMN creation_hash TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS schedules_due ON schedules(next_run,id)")
             db.execute("CREATE TABLE IF NOT EXISTS cancelled_schedules (id TEXT PRIMARY KEY)")
             db.execute("""CREATE TABLE IF NOT EXISTS disposable_runs (
@@ -180,9 +198,8 @@ class Scheduler:
             row = conn.execute(_SELECT_SCHEDULES + " WHERE s.id=?", (item.id,)).fetchone()
             if row:
                 existing = Schedule(**row)
-                if any(
-                    getattr(existing, k) != getattr(item, k) for k in ScheduleRequest.model_fields
-                ):
+                original = row["creation_hash"] or existing.creation_fingerprint()
+                if original != item.creation_fingerprint():
                     raise HTTPException(409, "この予約IDは別の予約で使用されています")
                 return existing
             if item.run_at <= time.time():
@@ -203,6 +220,56 @@ class Scheduler:
             next_run=req.run_at,
         )
         return await run_display_call(self._insert, item)
+
+    async def update(self, schedule_id: str, req: UpdateSchedule):
+        if redact(req.instruction) != req.instruction:
+            raise HTTPException(422, "予約する指示から認証情報を取り除いてください")
+        async with self.dispatch_locks.hold(schedule_id):
+            return await run_display_call(self._update, schedule_id, req)
+
+    def _update(self, schedule_id: str, req: UpdateSchedule):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            query = _SELECT_SCHEDULES + " WHERE s.id=?"
+            row = db.execute(query, (schedule_id,)).fetchone()
+            if row is None:
+                raise HTTPException(404, "予約が見つかりません")
+            current = Schedule(**row)
+            if all(
+                getattr(current, k) == v for k, v in req.model_dump(exclude={"revision"}).items()
+            ):
+                return current
+            now = int(time.time())
+            due = current.next_run
+            if current.revision != req.revision:
+                raise HTTPException(409, "予約が更新されました。一覧を確認して編集し直してください")
+            if current.preparing or (not current.paused and due is not None and due <= now):
+                raise HTTPException(409, "この回の受付中です。受付後に編集してください")
+            if req.run_at != current.run_at or due is None:
+                due = req.run_at
+                if due <= now:
+                    raise HTTPException(422, "次の実行には未来の開始日時を指定してください")
+            elif req.interval != current.interval and req.interval:
+                # Anchor the new frequency to the original start, even after several runs.
+                due = req.run_at + max(0, (now - req.run_at) // req.interval + 1) * req.interval
+            elif not req.paused and due <= now:
+                if not req.interval:
+                    raise HTTPException(422, "再開するには未来の開始日時を指定してください")
+                due += ((now - due) // req.interval + 1) * req.interval
+            db.execute(
+                """UPDATE schedules SET instruction=:instruction, vm_id=:vm_id, vm_kind=:vm_kind,
+                   run_at=:run_at, interval=:interval, paused=:paused, next_run=:due,
+                   creation_hash=COALESCE(creation_hash,:original), revision=revision+1
+                   WHERE id=:id""",
+                {
+                    **req.model_dump(),
+                    "due": due,
+                    "id": schedule_id,
+                    "original": current.creation_fingerprint(),
+                },
+            )
+            return Schedule(**db.execute(query, (schedule_id,)).fetchone())
 
     async def list_all(self):
         rows = await run_display_call(
@@ -227,14 +294,14 @@ class Scheduler:
     async def dispatch_due(self):
         rows = await run_display_call(
             self._query,
-            "SELECT id FROM schedules WHERE next_run<=? ORDER BY next_run,id",
+            "SELECT id FROM schedules WHERE paused=0 AND next_run<=? ORDER BY next_run,id",
             (int(time.time()),),
         )
         for row in rows:
             async with self.dispatch_locks.hold(row["id"]):
                 current = await run_display_call(
                     self._query,
-                    "SELECT * FROM schedules WHERE id=? AND next_run<=?",
+                    "SELECT * FROM schedules WHERE id=? AND paused=0 AND next_run<=?",
                     (row["id"], int(time.time())),
                 )
                 if not current:
@@ -258,8 +325,8 @@ class Scheduler:
                     next_run = due + (elapsed // item.interval + 1) * item.interval
                 await run_display_call(
                     self._query,
-                    """UPDATE schedules SET next_run=?,last_task_id=?,last_error=?
-                        WHERE id=?""",
+                    """UPDATE schedules SET next_run=?,last_task_id=?,last_error=?,
+                        revision=revision+1 WHERE id=?""",
                     (next_run, task_id, error, item.id),
                 )
 

@@ -1,4 +1,4 @@
-import type { ScheduleEnvironmentKind, TaskDetail, TaskHistoryItem, TaskStatus, VmInfo, VmStatus } from "./types";
+import type { ScheduleEnvironmentKind, TaskSchedule, TaskDetail, TaskHistoryItem, TaskStatus, VmInfo, VmStatus } from "./types";
 import { parseTaskStatus } from "./task-protocol";
 import { parseAcknowledgement, parseLogin, parseSchedule, parseSchedules, parseTaskDetail, parseTaskHistory, parseTaskResultExport, parseVmInfo, parseVms, parseVmStatus } from "./api-protocol";
 import { forgetVmCreation, vmCreationRetry, type CreationKind } from "./vm-creation-retries";
@@ -329,6 +329,12 @@ export async function getSchedules(signal: AbortSignal) {
 export async function addSchedule(vmId: string | null, instruction: string, runAt: number, interval: number, requestId: string, vmKind: ScheduleEnvironmentKind | null = null) {
   const payload = { vm_id: vmId, vm_kind: vmKind, instruction, run_at: runAt, interval, request_id: requestId };
   return parseSchedule(await request<unknown>("/schedules", post(payload)), requestId);
+}
+
+export async function updateSchedule(row: TaskSchedule, changes: Partial<Pick<TaskSchedule, "instruction" | "vm_id" | "vm_kind" | "run_at" | "interval" | "paused">>) {
+  const { instruction, vm_id, vm_kind, run_at, interval, paused, revision } = row;
+  const payload = { instruction, vm_id, vm_kind, run_at, interval, paused: paused ?? false, revision: revision ?? 0, ...changes };
+  return parseSchedule(await request<unknown>(`/schedules/${encodeURIComponent(row.id)}`, { ...post(payload), method: "PUT" }), row.id);
 }
 
 export async function deleteSchedule(id: string) {

@@ -171,6 +171,8 @@ export interface TaskDetail extends TaskHistoryItem {
 export type ScheduleEnvironmentKind = "container" | "qemu" | "android";
 
 export interface TaskSchedule {
+  paused?: boolean;
+  revision?: number;
   id: string;
   vm_id: string | null;
   vm_kind?: ScheduleEnvironmentKind | null;

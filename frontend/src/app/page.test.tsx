@@ -74,6 +74,18 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+test("the schedule management link opens the requested history while another task is active", async () => {
+  window.history.replaceState({}, "", "/?task=old");
+  try {
+    render(<Home />);
+    expect(await screen.findByText(/タスク: old completed task/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "予約管理" })).toHaveAttribute("href", "/schedules");
+    expect(getTaskDetail).toHaveBeenCalledWith("old");
+  } finally {
+    window.history.replaceState({}, "", "/");
+  }
+});
+
 test("a pending VM creation is restored without changing the selected environment", async () => {
   vmCreationRetry("作成中の環境", "container");
   const created = deferred<VmInfo>();

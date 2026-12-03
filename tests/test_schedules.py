@@ -343,3 +343,87 @@ async def test_replayed_schedule_creation_reports_the_current_environment_prepar
         assert current["preparing"] is True
         replay = await api.post("/schedules", json=payload)
         assert replay.status_code == 201 and replay.json() == current
+
+
+async def test_manage_schedule_persists_pause_skips_missed_runs_and_preserves_history(
+    tmp_path, monkeypatch
+):
+    now = 100
+    monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: now))
+    submit = AsyncMock(return_value="task-9")
+    scheduler = Scheduler(submit, tmp_path)
+    scheduler.initialize()
+    monkeypatch.setattr(server.app.state, "scheduler", scheduler, raising=False)
+    async with AuthenticatedClient(
+        transport=httpx.ASGITransport(app=server.app), base_url="http://test"
+    ) as api:
+        fields = {"vm_kind": "container", "instruction": "集計", "run_at": 200, "interval": 86400}
+        original = {**fields, "request_id": str(uuid4())}
+        item = (await api.post("/schedules", json=original)).json()
+        url = "/schedules/" + item["id"]
+        pause = {**fields, "revision": 0, "paused": True}
+        assert (await api.put(url, json=pause)).json()["revision"] == 1
+        assert (await api.put(url, json=pause)).json()["revision"] == 1
+        stale = await api.put(url, json={**pause, "instruction": "古い変更"})
+        assert stale.status_code == 409
+        scheduler = Scheduler(submit, tmp_path)
+        scheduler.initialize()
+        monkeypatch.setattr(server.app.state, "scheduler", scheduler)
+        now = 86400 + 201
+        await scheduler.dispatch_due()
+        submit.assert_not_awaited()
+        edit = {
+            **pause,
+            "revision": 1,
+            "paused": False,
+            "instruction": "月次集計",
+            "vm_kind": None,
+            "vm_id": "desktop",
+        }
+        changed = (await api.put(url, json=edit)).json()
+        due = 200 + 2 * 86400
+        assert (changed["id"], changed["next_run"], changed["revision"]) == (item["id"], due, 2)
+        replay = await api.post("/schedules", json=original)
+        assert replay.status_code == 201 and replay.json() == changed
+        now = due
+        assert (await api.put(url, json={**pause, "revision": 2})).status_code == 409
+        await scheduler.dispatch_due()
+        run, key = submit.await_args.args
+        assert (run.instruction, run.vm_id, key) == (
+            "月次集計",
+            "desktop",
+            f"schedule-{item['id']}-{due}",
+        )
+        [finished] = (await api.get("/schedules")).json()
+        assert finished["last_task_id"] == "task-9" and finished["revision"] == 3
+        weekly = await api.put(url, json={**edit, "revision": 3, "interval": 604800})
+        assert weekly.status_code == 200 and weekly.json()["next_run"] == 200 + 604800
+        assert (
+            await api.put(url, json={**edit, "revision": 3, "instruction": TEST_ACCESS_KEY})
+        ).status_code == 422
+        assert (await api.delete(url)).status_code == 200
+        assert (await api.put(url, json=edit)).status_code == 404
+
+
+async def test_expired_paused_one_time_schedule_needs_new_future_date(tmp_path, monkeypatch):
+    now = 100
+    monkeypatch.setattr(schedules, "time", SimpleNamespace(time=lambda: now))
+    scheduler = Scheduler(AsyncMock(return_value="task-1"), tmp_path)
+    scheduler.initialize()
+    item = await scheduler.add(
+        CreateSchedule(vm_id="desktop", run_at=110, instruction="明細を確認")
+    )
+    settings = {"vm_id": item.vm_id, "instruction": item.instruction, "run_at": 110}
+    await scheduler.update(item.id, schedules.UpdateSchedule(**settings, paused=True, revision=0))
+    now = 120
+    with pytest.raises(HTTPException) as error:
+        await scheduler.update(
+            item.id, schedules.UpdateSchedule(**settings, paused=False, revision=1)
+        )
+    assert error.value.status_code == 422
+    settings["run_at"] = 150
+    await scheduler.update(item.id, schedules.UpdateSchedule(**settings, paused=False, revision=1))
+    now = 150
+    await scheduler.dispatch_due()
+    [result] = await scheduler.list_all()
+    assert result.next_run is None and result.last_task_id == "task-1"
