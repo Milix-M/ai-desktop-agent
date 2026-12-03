@@ -13,7 +13,7 @@ from ai_desktop_agent.vm.overlay import add_coordinate_overlay
 def test_simulated_macos_renders_coordinate_labels_with_the_first_available_font(
     monkeypatch, menlo_available
 ):
-    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 12)
+    font = ImageFont.load_default(size=12)
     candidates = []
 
     def load(path, size):

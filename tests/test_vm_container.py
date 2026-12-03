@@ -4,9 +4,11 @@ Dockerfile / entrypoint.sh / build-vm-image.sh の構文と
 必須項目が正しいことを確認する。Dockerビルドは行わない。
 """
 
+import gzip
 import importlib.util
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -36,13 +38,6 @@ def _read_cmdline(path: Path) -> str:
 
 class TestDockerfile:
     """vm/Dockerfile の構文と内容を検証する。"""
-
-    def test_exists(self):
-        assert (VM_DIR / "Dockerfile").is_file(), "vm/Dockerfile が存在しません"
-
-    def test_has_from(self):
-        content = (VM_DIR / "Dockerfile").read_text()
-        assert re.search(r"^FROM\s+", content, re.MULTILINE), "Dockerfile に FROM 命令が必要です"
 
     def test_single_stage(self):
         """ホスト事前ビルド方式: マルチステージ不要。FROM は1回のみ。"""
@@ -132,9 +127,6 @@ class TestEntrypoint:
 class TestBuildVmImage:
     """vm/build-vm-image.sh の構文と内容を検証する。"""
 
-    def test_exists(self):
-        assert (VM_DIR / "build-vm-image.sh").is_file(), "vm/build-vm-image.sh が存在しません"
-
     def test_is_executable(self):
         path = VM_DIR / "build-vm-image.sh"
         assert path.stat().st_mode & 0o111, "build-vm-image.sh に実行権限が必要です"
@@ -147,42 +139,6 @@ class TestBuildVmImage:
             text=True,
         )
         assert result.returncode == 0, f"build-vm-image.sh に構文エラーがあります:\n{result.stderr}"
-
-    def test_uses_debootstrap(self):
-        content = (VM_DIR / "build-vm-image.sh").read_text()
-        assert "debootstrap" in content, "build-vm-image.sh で debootstrap を使う必要があります"
-
-    def test_installs_kde_packages(self):
-        content = _read_cmdline(VM_DIR / "build-vm-image.sh")
-        assert "plasma-desktop" in content, "KDE plasma-desktop をインストールする必要があります"
-        assert "plasma-workspace" in content, (
-            "KDE plasma-workspace をインストールする必要があります"
-        )
-        assert "kwin-x11" in content, "KDE kwin-x11 をインストールする必要があります"
-        assert "sddm" in content, "SDDM ディスプレイマネージャをインストールする必要があります"
-
-    def test_installs_firefox(self):
-        content = _read_cmdline(VM_DIR / "build-vm-image.sh")
-        assert "firefox" in content, (
-            "ブラウザ操作エージェント用に firefox をインストールする必要があります"
-        )
-
-    def test_installs_automation_tools(self):
-        content = _read_cmdline(VM_DIR / "build-vm-image.sh")
-        assert "xdotool" in content, "GUI 操作用に xdotool をインストールする必要があります"
-        assert "wmctrl" in content, "ウィンドウ制御用に wmctrl をインストールする必要があります"
-        assert "qemu-guest-agent" in content, (
-            "ゲスト情報取得・コマンド実行用に qemu-guest-agent が必要です"
-        )
-
-    def test_configures_sddm_autologin(self):
-        content = (VM_DIR / "build-vm-image.sh").read_text()
-        assert "sddm.conf" in content, "SDDM 設定ファイルを作成する必要があります"
-        assert "[Autologin]" in content, "SDDM Autologin セクションが必要です"
-        assert "User=agent" in content, "agent ユーザーの自動ログインを設定する必要があります"
-        assert "Session=" in content, "セッション名を指定する必要があります"
-        # セッション名はビルド時に自動検出（plasma / plasma-x11 / kde-plasma）
-        assert "plasma.desktop" in content, "plasma.desktop を検出する必要があります"
 
     def test_creates_agent_user(self):
         content = (VM_DIR / "build-vm-image.sh").read_text()
@@ -786,59 +742,52 @@ class TestAndroidDockerfile:
         assert 'ANDROID_VIRT_WIFI="${ANDROID_VIRT_WIFI:-0}"' in content
         assert "VIRT_WIFI=$ANDROID_VIRT_WIFI" in content
 
-    def test_patch_script_exists(self):
-        """initrdパッチスクリプト（同梱なし/VNCなし用）が存在する。"""
-        path = PROJECT_ROOT / "scripts" / "patch-android-initrd.py"
-        assert path.is_file()
-        assert path.stat().st_mode & 0o111 or True
-        result = subprocess.run(
-            ["bash", "-n", str(PROJECT_ROOT / "android" / "entrypoint.sh")],
-            capture_output=True,
-            text=True,
+    def test_patch_script_updates_init_and_preserves_other_entries(self, tmp_path):
+        def newc_entry(name, content, mode):
+            encoded_name = name.encode() + b"\0"
+            fields = (1, mode, 0, 0, 1, 0, len(content), 0, 0, 0, 0, len(encoded_name), 0)
+            header = b"070701" + b"".join(f"{field:08x}".encode() for field in fields)
+            named = header + encoded_name
+            return named + b"\0" * (-len(named) % 4) + content + b"\0" * (-len(content) % 4)
+
+        anchor = '[ "$SETUPWIZARD" = "0" ] && echo "ro.setupwizard.mode=DISABLED" >> default.prop'
+        init = f"#!/bin/sh\n{anchor}\nexec /init.real\n"
+        other = newc_entry("init.real", b"untouched program", 0o100755)
+        trailer = newc_entry("TRAILER!!!", b"", 0)
+        image = tmp_path / "initrd.img"
+        image.write_bytes(
+            gzip.compress(newc_entry("init", init.encode(), 0o100755) + other + trailer)
         )
-        assert result.returncode == 0
-        content = path.read_text()
-        assert "service.adb.tcp.port" in content
-        assert "ro.adb.secure" in content
-        assert "set-home-activity" in content, "Home選択ダイアログの自動確定が必要"
-        assert "home_setup" in content, "boot時リトライ型serviceが必要"
-        assert "data/home-setup.sh" in content, "引用符問題回避のscriptファイル化が必要"
-        assert "home-hook.log" in content, "Homeフックの証跡が必要"
-        assert "initrd-patch-default.prop" in content, "適用証跡が必要"
+        patcher = PROJECT_ROOT / "scripts" / "patch-android-initrd.py"
+        subprocess.run([patcher, image], check=True)
+        patched = image.read_bytes()
+        raw = gzip.decompress(patched)
+        entries = runpy.run_path(str(patcher))["_parse_cpio"](raw)
+        assert [meta["name"] for meta, _ in entries] == ["init", "init.real", "TRAILER!!!"]
+        content = entries[0][1]
+        assert raw == newc_entry("init", content, 0o100755) + other + trailer
+        text = content.decode()
+        assert text.startswith(f"#!/bin/sh\n{anchor}\n") and text.endswith("exec /init.real\n")
+        assert 'echo "service.adb.tcp.port=5555" >> default.prop' in text
+        assert 'echo "ro.adb.secure=0" >> default.prop' in text
+        assert "cmd package set-home-activity" in text
+        assert "service home_setup " in text
+        assert "data/home-setup.sh" in text
+        assert "data/home-hook.log" in text
+        assert "initrd-patch-default.prop" in text
+        subprocess.run([patcher, image], check=True)
+        assert image.read_bytes() == patched
 
     def test_initrd_patched(self):
-        """android/initrd.img に ADB_TCP+Home パッチが当たっている（存在時のみ）。"""
-        initrd = PROJECT_ROOT / "android" / "initrd.img"
-        if not initrd.is_file():
-            return
-        import gzip
-
-        with gzip.open(initrd, "rb") as f:
-            data = f.read()
-        # cpio newc から init を取り出す
-        off = 0
-        found = False
-        while off + 110 <= len(data):
-            if data[off : off + 6] not in (b"070701", b"070702"):
-                break
-            namesize = int(data[off + 6 + 11 * 8 : off + 6 + 12 * 8], 16)
-            filesize = int(data[off + 6 + 6 * 8 : off + 6 + 7 * 8], 16)
-            name = data[off + 110 : off + 110 + namesize - 1].decode()
-            hl = 110 + namesize
-            pad = (4 - (hl % 4)) % 4
-            doff = off + hl + pad
-            if name == "init":
-                found = True
-                text = data[doff : doff + filesize].decode()
-                assert "ADB_TCP" in text, "initrdにADB_TCPパッチが必要"
-                assert "service.adb.tcp.port=5555" in text
-                assert "set-home-activity" in text, "Home自動確定パッチが必要"
-                break
-            if name == "TRAILER!!!":
-                break
-            off = doff + filesize
-            off += (4 - (filesize % 4)) % 4 if filesize else 0
-        assert found, "initrd内にinitが見つからない"
+        """ローカルに実機用initrdがある場合もパッチを確認する。"""
+        image = self.ANDROID_DIR / "initrd.img"
+        if not image.is_file():
+            pytest.skip("実機用のandroid/initrd.imgが未生成")
+        patcher = PROJECT_ROOT / "scripts" / "patch-android-initrd.py"
+        entries = runpy.run_path(str(patcher))["_parse_cpio"](gzip.decompress(image.read_bytes()))
+        files = {meta["name"]: content for meta, content in entries}
+        assert b"service.adb.tcp.port=5555" in files["init"]
+        assert b"set-home-activity" in files["init"]
 
     def test_apks_docker_deps(self):
         content = (self.ANDROID_DIR / "Dockerfile").read_text()

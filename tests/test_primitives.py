@@ -1,5 +1,7 @@
 """Action primitives のテスト。"""
 
+from dataclasses import FrozenInstanceError
+
 import pytest
 
 from ai_desktop_agent.actions.primitives import (
@@ -26,7 +28,7 @@ class TestActionType:
 
     def test_all_types_are_unique(self):
         """値の重複がないこと。"""
-        values = [at.value for at in ActionType]
+        values = [member.value for member in ActionType.__members__.values()]
         assert len(values) == len(set(values))
 
     def test_subtask_complete_exists(self):
@@ -133,13 +135,13 @@ class TestActionImmutability:
     def test_cannot_reassign_action_type(self):
         """action_type 再代入で FrozenInstanceError。"""
         action = Action(action_type=ActionType.LEFT_CLICK, params={"x": 0, "y": 0})
-        with pytest.raises(Exception):  # noqa: B017
+        with pytest.raises(FrozenInstanceError):
             action.action_type = ActionType.RIGHT_CLICK  # type: ignore
 
     def test_cannot_reassign_params(self):
         """params フィールドの再代入で FrozenInstanceError。"""
         action = Action(action_type=ActionType.LEFT_CLICK, params={"x": 0, "y": 0})
-        with pytest.raises(Exception):  # noqa: B017
+        with pytest.raises(FrozenInstanceError):
             action.params = {"x": 100}  # type: ignore
 
 

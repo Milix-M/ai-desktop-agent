@@ -66,7 +66,9 @@ async def append(messages, message):
     messages.append(message)
 
 
-async def test_a_stalled_body_is_rejected_without_starting_task_side_effects(monkeypatch):
+async def test_a_stalled_body_is_rejected_without_starting_task_side_effects(
+    monkeypatch, advance_task_clock
+):
     start = AsyncMock()
     monkeypatch.setattr(server, "_start_task_on_vm", start)
     entered = asyncio.Event()
@@ -90,8 +92,14 @@ async def test_a_stalled_body_is_rejected_without_starting_task_side_effects(mon
         )
         try:
             await asyncio.wait_for(entered.wait(), 1)
+            advance_task_clock(4)
             assert (await api.get("/health")).status_code == 200
-            response = await asyncio.wait_for(asyncio.shield(request), 6)
+            checkpoint = asyncio.Event()
+            asyncio.get_running_loop().call_later(0, checkpoint.set)
+            await checkpoint.wait()
+            assert not request.done() and not cancelled.is_set()
+            advance_task_clock(2)
+            response = await asyncio.wait_for(asyncio.shield(request), 1)
             assert response.status_code == 408
             assert response.headers["cache-control"] == "no-store"
             assert cancelled.is_set()

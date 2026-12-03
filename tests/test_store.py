@@ -325,7 +325,8 @@ class TestSubtaskProgress:
             resp = await client.get("/tasks/current")
             data = resp.json()
             assert data["subtasks"][0]["description"] == "進捗テスト"
-            assert data["current_subtask_index"] >= 0
+            assert data["state"] == "completed"
+            assert data["current_subtask_index"] == len(data["subtasks"]) == 1
 
 
 class TestTokenPersistence:

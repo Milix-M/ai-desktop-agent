@@ -1,9 +1,13 @@
 """OpenAICompatProvider と LLMProviderFactory のテスト。"""
 
+import base64
+from functools import cache
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from openai import AuthenticationError
 from PIL import Image
 
 from ai_desktop_agent.actions.primitives import Action, ActionType
@@ -16,6 +20,7 @@ from ai_desktop_agent.vm.screenshot import Screenshot
 # ── OpenAICompatProvider ─────────────────────────────
 
 
+@cache
 def valid_screenshot():
     data = BytesIO()
     Image.new("RGB", (1024, 768), "white").save(data, format="PNG")
@@ -474,8 +479,6 @@ class TestOpenAICompatProvider:
     @pytest.mark.asyncio
     async def test_decide_next_action_with_screenshot(self, provider):
         """decide_next_action にスクリーンショットを渡せる。"""
-        from unittest.mock import AsyncMock
-
         provider._client.chat.completions.create = AsyncMock(
             return_value=self._make_mock_response(
                 {
@@ -509,6 +512,16 @@ class TestOpenAICompatProvider:
             image_bytes=valid_screenshot().image_bytes,
         )
         assert data["action_type"] == "wait"
+        user = provider._client.chat.completions.create.await_args.kwargs["messages"][-1]
+        assert user["role"] == "user"
+        prompt, image = user["content"]
+        assert prompt == {"type": "text", "text": "prompt"}
+        assert image["type"] == "image_url" and image["image_url"]["detail"] == "high"
+        mime, payload = image["image_url"]["url"].split(",", 1)
+        assert mime == "data:image/jpeg;base64"
+        with Image.open(BytesIO(base64.b64decode(payload, validate=True))) as decoded:
+            assert decoded.format == "JPEG" and decoded.size == (1024, 768)
+            assert decoded.getpixel((0, 0)) == (255, 255, 255)
 
     # ── structured output フォールバック ───────────────
 
@@ -545,11 +558,15 @@ class TestOpenAICompatProvider:
     @pytest.mark.asyncio
     async def test_no_fallback_on_auth_error(self, provider, provider_retry_sleep):
         """401ではフォールバックせず例外が伝播する。"""
-        err = Exception("Unauthorized (401)")
-        err.status_code = 401  # type: ignore[attr-defined]
+        err = AuthenticationError(
+            "Unauthorized",
+            response=httpx.Response(401, request=httpx.Request("POST", "http://test")),
+            body=None,
+        )
         provider._client.chat.completions.create = AsyncMock(side_effect=err)
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AuthenticationError) as raised:
             await provider._call("prompt", {"name": "s", "schema": {"type": "object"}})
+        assert raised.value is err
         assert provider._structured_output is True
         assert provider._client.chat.completions.create.call_count == 1
         provider_retry_sleep.assert_not_awaited()

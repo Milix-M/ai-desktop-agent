@@ -57,75 +57,38 @@ class TestActionDecision:
                 reasoning="test",
             )
 
-    def test_default_confidence_is_one(self):
-        action = _fake_action()
-        decision = ActionDecision(
-            action=action,
-            expected_effect="test",
-            confidence=1.0,
-            reasoning="test",
-        )
-        assert decision.confidence == 1.0
+    @pytest.mark.parametrize("confidence", [0.0, 1.0])
+    def test_confidence_endpoints_are_inclusive(self, confidence):
+        decision = ActionDecision(_fake_action(), "click", confidence, "target is visible")
+        assert decision.confidence == confidence
 
 
 class TestVerificationResult:
-    def test_success_result(self):
-        result = VerificationResult(success=True, reasoning="OK", evidence="画面上に表示あり")
-        assert result.success
-        assert result.evidence == "画面上に表示あり"
-
-    def test_failure_result(self):
-        result = VerificationResult(
-            success=False,
-            reasoning="要素が見つからない",
-            evidence="画面に変化なし",
-        )
-        assert not result.success
+    def test_false_looking_text_cannot_be_a_success_flag(self):
+        with pytest.raises(ValueError, match="success"):
+            VerificationResult(success="false", reasoning="not saved", evidence="save dialog")
 
 
 class TestRecoveryPlan:
-    def test_recoverable_default(self):
-        plan = RecoveryPlan(
-            strategy=RecoveryStrategy.WAIT_AND_RETRY,
-            actions=[_fake_action()],
-            reasoning="再試行",
-            recoverable=True,
-        )
-        assert plan.recoverable
-        assert plan.strategy == RecoveryStrategy.WAIT_AND_RETRY
-
-    def test_unrecoverable(self):
-        plan = RecoveryPlan(
-            strategy=RecoveryStrategy.GIVE_UP,
-            actions=[],
-            reasoning="回復不能",
-            recoverable=False,
-        )
-        assert not plan.recoverable
+    def test_untyped_action_after_a_valid_action_rejects_the_whole_plan(self):
+        with pytest.raises(ValueError, match="actions"):
+            RecoveryPlan(RecoveryStrategy.ALTERNATIVE_APPROACH, [_fake_action(), {}], "retry", True)
 
 
 class TestRecoveryStrategy:
-    def test_all_strategies_exist(self):
-        assert RecoveryStrategy.WAIT_AND_RETRY == "wait_and_retry"
-        assert RecoveryStrategy.ALTERNATIVE_APPROACH == "alternative_approach"
-        assert RecoveryStrategy.GIVE_UP == "give_up"
-
-
-class TestErrorContext:
-    def test_create(self):
-        action = _fake_action()
-        ctx = ErrorContext(action=action, error_message="timeout", retry_count=2)
-        assert ctx.retry_count == 2
+    def test_wire_values_round_trip(self):
+        values = {"wait_and_retry", "alternative_approach", "replan_subtask", "give_up"}
+        assert {strategy.value for strategy in RecoveryStrategy} == values
+        for value in values:
+            assert str(RecoveryStrategy(value)) == value
 
 
 class TestDecompositionResult:
-    def test_create(self):
-        subtasks = [
-            Subtask(id="s1", description="アプリ起動"),
-            Subtask(id="s2", description="データ入力"),
-        ]
-        result = DecompositionResult(subtasks=subtasks, reasoning="2段階に分解")
-        assert len(result.subtasks) == 2
+    def test_two_distinct_steps_cannot_share_an_id(self):
+        with pytest.raises(ValueError, match="id.*重複"):
+            DecompositionResult(
+                [Subtask("s1", "アプリ起動"), Subtask("s1", "データ入力")], "2段階に分解"
+            )
 
 
 class TestUnderstandingResult:
@@ -139,14 +102,9 @@ class TestUnderstandingResult:
         assert result.intent == "spreadsheet_creation"
         assert result.target_application is None
 
-    def test_create_full(self):
-        result = UnderstandingResult(
-            intent="file_edit",
-            target_application="LibreOffice Calc",
-            constraints=["A列に日付"],
-            reasoning="ファイル編集タスク",
-        )
-        assert len(result.constraints) == 1
+    def test_a_non_text_constraint_after_a_valid_one_is_rejected(self):
+        with pytest.raises(ValueError, match="constraints"):
+            UnderstandingResult("file_edit", "LibreOffice Calc", ["A列に日付", None], "edit")
 
 
 # ── MockLLMProvider ─────────────────────────────
@@ -161,8 +119,10 @@ class TestMockLLMProvider:
 
     async def test_default_decompose(self):
         provider = MockLLMProvider()
-        result = await provider.decompose_task(Goal(description="test"), 0)
-        assert len(result.subtasks) == 1
+        result = await provider.decompose_task(Goal(description="open the report"), 3)
+        assert [(step.id, step.description) for step in result.subtasks] == [
+            ("step_4", "open the report")
+        ]
 
     async def test_default_decide(self):
         provider = MockLLMProvider()

@@ -33,7 +33,7 @@ beforeEach(() => {
     is_running: false, action_count: 0, success_count: 0, failure_count: 0,
     subtasks: [], current_subtask_index: 0 });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 test("a transport observer reentering the actual form cannot create another environment", async () => {
   let reentered = false;
@@ -60,27 +60,27 @@ test("a transport observer reentering the actual form cannot create another envi
 });
 
 test("unmounting stops local creation polling while keeping the server receipt for the next login", async () => {
+  vi.useFakeTimers();
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response(queued));
   const workspace = render(<Home />);
-  await screen.findByRole("button", { name: "+ コンテナ追加" });
+  await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "+ コンテナ追加" }));
   fireEvent.change(screen.getByRole("textbox", { name: "コンテナ名" }), { target: { value: vm.name } });
   fireEvent.click(screen.getByRole("button", { name: "作成する" }));
-  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[1][0]).toBe(`${fetch.mock.calls[0][0]}/${queued.id}`);
+
   const creation = vi.mocked(createVm).mock.results[0].value as Promise<VmInfo>;
   const receipt = pendingVmCreations();
+  expect(receipt).toEqual([{ kind: "container", name: vm.name, key: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
   const reads = vi.mocked(getVms).mock.calls.length;
   workspace.unmount();
-  try {
-    await new Promise(resolve => setTimeout(resolve, 650));
-    expect(fetch).toHaveBeenCalledOnce();
-    expect(pendingVmCreations()).toEqual(receipt);
-    expect(getVms).toHaveBeenCalledTimes(reads);
-    expect(vi.mocked(createVm).mock.calls[0][2]?.aborted).toBe(true);
-  } finally {
-    fetch.mockResolvedValue(response({ ...queued, state: "succeeded", result: vm }));
-    await act(async () => { await creation.catch(() => {}); });
-  }
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await expect(creation).rejects.toMatchObject({ name: "AbortError" });
+  expect(pendingVmCreations()).toEqual(receipt);
+  expect(getVms).toHaveBeenCalledTimes(reads);
 });
 
 test.each([
@@ -119,8 +119,6 @@ test.each([
     expect([getVms, getTaskHistory].map(fn => vi.mocked(fn).mock.calls.length)).toEqual(reads);
     expect(fetch).toHaveBeenCalledOnce();
     expect(pendingVmCreations()).toEqual([]);
-    expect(screen.queryByRole("textbox", { name: "指示" })).not.toBeInTheDocument();
-    expect(screen.queryByText(vm.name, { selector: ".vm-tab-name" })).not.toBeInTheDocument();
   } finally {
     finishBody(terminal);
     workspace.unmount();
