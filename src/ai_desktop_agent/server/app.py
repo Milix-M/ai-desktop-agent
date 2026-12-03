@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from ai_desktop_agent.agent.budget import ExecutionLimits
 from ai_desktop_agent.agent.output import TaskOutput
+from ai_desktop_agent.agent.state import AgentState
 from ai_desktop_agent.privacy import install_log_redaction, redact_data
 from ai_desktop_agent.server.auth import (
     COOKIE_NAME,
@@ -787,6 +788,7 @@ async def _start_task_on_vm(req, vm, claim: SubmissionClaim | None = None):
         # Keep ownership even if cancellation discards the worker's return value.
         # run_display_call drains the worker before this scope releases anything.
         await run_display_call(connect)
+        _check_task_replacement(previous)
         if req.workspace is not None:
             from ai_desktop_agent.vm.cua import CuaDesktop, DriverError
 
@@ -800,7 +802,12 @@ async def _start_task_on_vm(req, vm, claim: SubmissionClaim | None = None):
                     status_code=422,
                     detail="指定フォルダーを開けません。場所とファイル数を確認してください",
                 ) from exc
-        # The running task may start a manual handoff while VNC is connecting.
+        await run_display_call(create)
+        if claim is not None:
+            session.bind_submission(claim, get_store())
+        await session.reserve_start_order()
+        # Keep the old run live until the replacement is ready. It may enter
+        # manual input during any of the asynchronous preparation steps.
         _check_task_replacement(previous)
         for running in previous:
             running.stop()
@@ -808,10 +815,10 @@ async def _start_task_on_vm(req, vm, claim: SubmissionClaim | None = None):
             await _drain_task(
                 asyncio.gather(*(s._task for s in previous if s._task), return_exceptions=True)
             )
-        await run_display_call(create)
-        if claim is not None:
-            session.bind_submission(claim, get_store())
-        await session.reserve_start_order()
+            if container_id and session.executor.cua is not None:
+                current_id = await run_vm_call(get_pool().instance_id, vm.id)
+                if current_id != container_id:
+                    raise HTTPException(409, "対象の環境が変更されました")
     except BaseException:
         if session is not None:
             await session.aclose()
@@ -1124,6 +1131,13 @@ async def _stop_sessions_for_vm(vm_id: str) -> None:
         _active_session = None
 
 
+def _current_session() -> TaskSession | None:
+    if _active_session is not None:
+        return _active_session
+    # Removing or stopping the latest VM can leave other VMs' tasks running.
+    return max(_sessions.values(), key=lambda session: session.session_order, default=None)
+
+
 @app.get("/tasks/current", response_model=TaskStatus)
 async def get_current_task(vm_id: str | None = None) -> TaskStatus:
     """現在のタスク状態を返す。
@@ -1136,8 +1150,8 @@ async def get_current_task(vm_id: str | None = None) -> TaskStatus:
         match = next((s for s in statuses if s.vm_id == vm_id), None)
         if match is not None:
             return match
-    elif _active_session is not None:
-        return _make_status(_active_session)
+    elif (session := _current_session()) is not None:
+        return _make_status(session)
     latest = await asyncio.to_thread(get_store().latest) if vm_id is None else None
     if latest is not None:
         return _stored_status(latest)
@@ -1249,7 +1263,7 @@ async def delete_task(task_id: str) -> dict[str, str]:
 
 def _control_session(vm_id: str | None, session_id: str | None = None) -> TaskSession | None:
     if vm_id is None:
-        session = _active_session
+        session = _current_session()
     else:
         session = next(
             (s for s in reversed(list(_sessions.values())) if s.vm_id == vm_id and s.is_running),
@@ -1272,6 +1286,8 @@ async def pause_task(
     session = _control_session(vm_id, session_id)
     if session:
         notification = session.pause()
+        if notification is None and session.loop.state != AgentState.PAUSED:
+            raise HTTPException(409, "現在の状態では一時停止できません")
         if inspect.isawaitable(notification):
             await asyncio.shield(notification)
         return {"status": "paused"}
@@ -1287,8 +1303,6 @@ async def resume_task(
     session = _control_session(vm_id, session_id)
     if session:
         if isinstance(getattr(session, "manual_input", None), dict):
-            from fastapi import HTTPException
-
             try:
                 notification = session.resume(
                     manual_input_id=req.manual_input_id if req else None,
@@ -1298,6 +1312,8 @@ async def resume_task(
                 raise HTTPException(status_code=409, detail=str(error)) from error
         else:
             notification = session.resume()
+            if notification is None and session.loop.state != AgentState.EXECUTING:
+                raise HTTPException(409, "現在の状態では再開できません")
         if inspect.isawaitable(notification):
             await asyncio.shield(notification)
         return {"status": "resumed"}
@@ -1578,11 +1594,8 @@ async def _task_snapshot() -> list[TaskStatus]:
             changes.setdefault(session.id, session)
         if _active_session is not None:
             changes.setdefault(_active_session.id, _active_session)
-        deleted = {task_id for task_id, session in changes.items() if session is None}
         statuses: dict[str, TaskStatus] = {}
         for record in records:
-            if record["id"] in deleted:
-                continue
             statuses[record["vm_id"]] = TaskStatus(
                 session_id=record["id"],
                 vm_id=record["vm_id"],

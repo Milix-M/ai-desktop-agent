@@ -408,3 +408,50 @@ async def test_failed_history_scan_releases_its_tracking(snapshot_server, monkey
     with pytest.raises(OSError, match="disk read failure"):
         await server._task_snapshot()
     assert not server._snapshot_readers
+
+
+async def test_deleting_latest_task_keeps_earlier_live_vm_reachable_without_vm_id(
+    snapshot_server,
+):
+    store, api, start = snapshot_server
+    first = await start("A")
+    latest = await start("B")
+    assert (await api.delete(f"/tasks/{latest.id}")).status_code == 200
+    assert store.load(latest.id) is None
+
+    current = (await api.get("/tasks/current")).json()
+    assert current["session_id"] == first.id and current["is_running"]
+    response = await api.post("/tasks/current/pause", params={"session_id": first.id})
+    assert response.status_code == 200
+    assert (await api.get("/tasks/current", params={"vm_id": "A"})).json()["state"] == "paused"
+
+
+async def test_failed_replacement_reservation_preserves_the_current_task(
+    snapshot_server, monkeypatch
+):
+    store, api, start = snapshot_server
+    first = await start("A")
+    with monkeypatch.context() as temporary:
+
+        def unavailable():
+            raise server.StorageError("開始順を保存できません")
+
+        temporary.setattr(store, "reserve_session_order", unavailable)
+        failed = await api.post("/tasks", json={"instruction": "次の作業", "vm_id": "A"})
+    assert failed.status_code == 503
+    assert first.is_running
+    assert (await api.get("/tasks/current")).json()["session_id"] == first.id
+    first.finish.set()
+    assert await asyncio.wait_for(first._task, 3)
+    assert store.load(first.id).state == "completed"
+
+
+@pytest.mark.parametrize("action", ["pause", "resume"])
+async def test_finished_task_cannot_acknowledge_a_delayed_state_change(snapshot_server, action):
+    store, api, start = snapshot_server
+    session = await start("A")
+    session.finish.set()
+    assert await session._task
+    response = await api.post(f"/tasks/current/{action}", params={"session_id": session.id})
+    assert response.status_code == 409
+    assert store.load(session.id).state == "completed"
