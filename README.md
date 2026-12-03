@@ -30,6 +30,16 @@ Docker Engine（API 1.48以降）、Docker Compose 2.34.0以降、画像入力�
 
 既定では、x86_64ホストに `/dev/kvm` とVMテンプレートが揃っていればQEMU VM、それ以外はXfceコンテナが起動する。QEMU VMを用意するには、手順3の前に `sudo ./vm/build-vm-image.sh` を実行する。このスクリプトはホストにパッケージを導入し、`vm/desktop.qcow2` を作成する。`USE_KVM=false` でコンテナを選べる。`USE_KVM=true` のときは条件が揃わなければ起動を止める。[Androidは別途準備する](android/README.md)。
 
+### 画面を開かずに予約を実行する
+
+```bash
+./scripts/up.sh --headless
+```
+
+バックエンドと作業環境が起動し、保存済みの予約を実行する。通常モードから切り替えると、作業環境とバックエンドを再起動し、操作画面のサービスを停止する。実行中のタスクがあれば、完了してから切り替える。APIは `http://127.0.0.1:8081` で利用できる。接続キーをBearerトークンとして使い、`GET /schedules` で一覧を取得する。予約を登録するには `POST /schedules` に指示（`instruction`）、実行環境（`vm_id` または `vm_kind`）、開始日時（`run_at`、Unix秒）をJSONで送る。
+
+実行中に手動入力やブラウザでの管理が必要になったら、`docker compose up -d --build frontend` で操作画面だけを起動する。次回から通常モードで起動するときは `./scripts/up.sh` を使う。両モードは同じ予約とタスク履歴を使う。
+
 ## Cua Driver でウィンドウやボタンを選ぶ
 
 Xfce コンテナ（Linux arm64・x86_64）では、エージェントがウィンドウ名でアプリを切り替え、ボタンやメニューを名前でクリックできる。有効にすると、モデルには画面とともにウィンドウ名と操作できる要素のラベルが送られる。描画領域など、名前で選べない箇所では VNC を使う。

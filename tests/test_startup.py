@@ -144,7 +144,11 @@ elif 'ai_desktop_agent.server.workspace_migration' in args:
         if os.environ.get('STARTUP_FAILURE')=='backup':sys.exit(1)
         print('WORKSPACE_READY',flush=True)
         log('commit' if sys.stdin.readline().strip()=='commit' else 'rollback')
+elif 'stop' in args:
+    assert args[-2:]==['stop','frontend']
+    log('stop frontend')
 elif 'up' in args:
+    Path(os.environ['STARTUP_EVENTS']+'.up').write_text(json.dumps(args))
     log('up')
     time.sleep(.15)
     if os.environ.get('STARTUP_FAILURE')=='up':sys.exit(1)
@@ -366,3 +370,21 @@ def test_guest_never_launches_software_emulation_without_explicit_permission(tmp
     assert result.returncode != 0
     assert not Path(env["QEMU_RECORD"]).exists()
     assert not Path(env["VM_IMAGE"]).exists()
+
+
+def test_headless_keeps_the_scheduler_and_guest_but_stops_existing_ui(tmp_path):
+    startup, events, env = guarded_startup(tmp_path)
+    result = subprocess.run(
+        ["bash", str(startup), "--headless", "--force-recreate"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    for phase in ("build", "up"):
+        args = json.loads(Path(str(events) + "." + phase).read_text())
+        assert args[-2:] == ["desktop", "backend"]
+        assert "frontend" not in args and "--headless" not in args
+        assert ("--force-recreate" in args) == (phase == "up")
+    assert events.read_text().splitlines() == ["prepare", "up", "stop frontend", "commit"]
