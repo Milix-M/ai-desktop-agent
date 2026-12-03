@@ -119,3 +119,24 @@ test.each([
   expect(saved[0]).toEqual({ fingerprint: expect.any(String), requestId: fresh.requestId });
   expect(JSON.stringify(saved)).not.toContain(original.instruction);
 });
+
+test("a reservation made without hashing can be replayed, forgotten or persisted if hashing returns", async () => {
+  const retries = await import("./task-submission-retries");
+  const payload = JSON.stringify(["schedule", "private-vm", null, "非公開の指示", 100, 0]);
+  const key = "c".repeat(32);
+  const digest = vi.spyOn(crypto.subtle, "digest").mockRejectedValue(new Error("unavailable"));
+  expect(await retries.submissionRetry(payload, null)).toBeNull();
+  expect(await retries.submissionRetry(payload, key)).toBe(key);
+  expect(await retries.submissionRetry(payload, null)).toBe(key);
+  retries.forgetTaskSubmission(key);
+  expect(await retries.submissionRetry(payload, null)).toBeNull();
+  await retries.submissionRetry(payload, key);
+  digest.mockRestore();
+  expect(await retries.submissionRetry(payload, null)).toBe(key);
+  expect(JSON.stringify(sessionStorage)).not.toContain("非公開の指示");
+  vi.resetModules();
+  const reloaded = await import("./task-submission-retries");
+  expect(await reloaded.submissionRetry(payload, null)).toBe(key);
+  reloaded.clearTaskSubmissions();
+  expect(await reloaded.submissionRetry(payload, null)).toBeNull();
+});
