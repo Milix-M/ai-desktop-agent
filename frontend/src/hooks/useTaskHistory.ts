@@ -1,5 +1,5 @@
 import { useCallback, useState, useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
-import { ApiError, getTaskDetail, getTaskHistory } from "@/lib/api";
+import { ApiError, deleteTask, getTaskDetail, getTaskHistory } from "@/lib/api";
 import type { ServerGeneration } from "@/lib/server-generation";
 import type { LogEntry, TaskHistoryItem, TaskOutput } from "@/lib/types";
 import { EMPTY_VIEW, historyLog, type VmView } from "@/lib/workspace-view";
@@ -28,6 +28,21 @@ export function useTaskHistory({
   const detailRequestId = useRef<string | null>(null);
   const historyLoadVersion = useRef(0);
   const unconfirmedDeletion = useRef<string | null>(null);
+
+  const clearHistoryDetail = useCallback(() => {
+    detailRequestId.current = null;
+    setHistoryView(null);
+  }, []);
+
+  const resetHistory = useCallback(() => {
+    // Keep the requested task ID so a new backend can load its own copy of the record.
+    selectionVersion.current++;
+    unconfirmedDeletion.current = null;
+    setHistoryView(null);
+    setHistory([]);
+    setDetailError(null);
+  }, []);
+
   const showTaskDetail = useCallback(
     async (taskId: string, isCurrent: () => boolean = () => true) => {
       if (!mounted.current) return;
@@ -83,13 +98,41 @@ export function useTaskHistory({
     setDetailError((prev) => prev?.taskId === taskId ? null : prev);
     setSelection((prev) => prev.taskId === taskId ? { ...prev, taskId: null } : prev);
     setHistoryView((current) => current?.taskId === taskId ? null : current);
-    setVmViews((prev) => Object.fromEntries(Object.entries(prev).map(([id, current]) => [id,
-      current.sessionId === taskId ? { ...EMPTY_VIEW, workerStopped: true,
-        sessionOrder: current.sessionOrder,
-        retiredSessionOrder: Math.max(current.sessionOrder ?? 0, current.retiredSessionOrder ?? 0),
-        logs: current.logs } : current,
-    ])));
+    setVmViews((previous) => {
+      const next = { ...previous };
+      for (const [vmId, view] of Object.entries(previous)) {
+        if (view.sessionId === taskId) {
+          next[vmId] = {
+            ...EMPTY_VIEW,
+            workerStopped: true,
+            sessionOrder: view.sessionOrder,
+            retiredSessionOrder: Math.max(view.sessionOrder ?? 0, view.retiredSessionOrder ?? 0),
+            logs: view.logs,
+          };
+        }
+      }
+      return next;
+    });
   }, [deletedTaskIds, setSelection, setVmViews]);
+
+  const deleteHistoryTask = useCallback(async (taskId: string) => {
+    const serverVersion = generation.current.version;
+    historyLoadVersion.current++;
+    if (detailRequestId.current === taskId) selectionVersion.current++;
+    unconfirmedDeletion.current = taskId;
+    try {
+      await deleteTask(taskId);
+    } catch (error) {
+      if (!mounted.current || generation.current.version !== serverVersion) return;
+      if (!(error instanceof ApiError && error.status === 404)) {
+        throw error;
+      }
+    }
+    if (!mounted.current || generation.current.version !== serverVersion) return;
+    unconfirmedDeletion.current = null;
+    forgetDeletedTask(taskId);
+    addLog("履歴を削除", "state");
+  }, [addLog, forgetDeletedTask, generation, mounted]);
 
   const refreshHistory = useCallback(async () => {
     if (!mounted.current) return;
@@ -111,5 +154,18 @@ export function useTaskHistory({
     }
   }, [deletedTaskIds, generation, mounted]);
 
-  return { history, setHistory, detailError, setDetailError, historyView, setHistoryView, selectionVersion, detailRequestId, historyLoadVersion, unconfirmedDeletion, showTaskDetail, forgetDeletedTask, refreshHistory };
+  return {
+    history,
+    detailError,
+    historyView,
+    selectionVersion,
+    detailRequestId,
+    unconfirmedDeletion,
+    showTaskDetail,
+    forgetDeletedTask,
+    refreshHistory,
+    resetHistory,
+    clearHistoryDetail,
+    deleteHistoryTask,
+  };
 }

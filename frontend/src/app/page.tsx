@@ -20,7 +20,7 @@ import { useWebSocket } from "@/hooks/useWebSocket";
 import { useSidebarWidth } from "@/hooks/useSidebarWidth";
 import { ServerGeneration } from "@/lib/server-generation";
 import { clearTaskSubmissions } from "@/lib/task-submission-retries";
-import { ApiError, createTask, controlTask, getCurrentTask, deleteTask, getVms, getVncWsUrl } from "@/lib/api";
+import { ApiError, createTask, controlTask, getCurrentTask, getVms, getVncWsUrl } from "@/lib/api";
 import type { WsMessage, LogEntry, VmInfo, PendingSubmission } from "@/lib/types";
 import { useVmOperations } from "@/hooks/useVmOperations";
 import { useTaskHistory, type WorkspaceSelection } from "@/hooks/useTaskHistory";
@@ -106,9 +106,8 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   );
 
   const {
-    history, setHistory, detailError, setDetailError, historyView, setHistoryView,
-    selectionVersion, detailRequestId, historyLoadVersion, unconfirmedDeletion,
-    showTaskDetail, forgetDeletedTask, refreshHistory,
+    history, detailError, historyView, selectionVersion, detailRequestId, unconfirmedDeletion,
+    showTaskDetail, forgetDeletedTask, refreshHistory, resetHistory, clearHistoryDetail, deleteHistoryTask,
   } = useTaskHistory({ mounted, generation, selectedVmRef, deletedTaskIds, setSelection, setVmViews, addLog });
   const selectedVm = vms.find((v) => v.id === selectedVmId) ??
     (selectedVmId === null ? vms[0] ?? null : null);
@@ -144,16 +143,12 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     const result = generation.current.accept(serverId, startedAt);
     if (result === "reset") {
       deletedTaskIds.current.clear();
-      unconfirmedDeletion.current = null;
+      resetHistory();
       setStatusSynchronized(false);
       latestSessionOrder.current = 0;
       initialSnapshotSeen.current = false;
-      selectionVersion.current++;
       restoreVersion.current++;
       setVmViews({});
-      setHistoryView(null);
-      setHistory([]);
-      setDetailError(null);
     }
     if (generation.current.version !== previous) {
       void refreshHistory();
@@ -161,7 +156,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
       if (detailRequestId.current) void showTaskDetail(detailRequestId.current);
     }
     return result;
-  }, [detailRequestId, refreshHistory, refreshVms, selectionVersion, setDetailError, setHistory, setHistoryView, showTaskDetail, unconfirmedDeletion]);
+  }, [detailRequestId, refreshHistory, refreshVms, resetHistory, showTaskDetail]);
 
   // 初回マウント時：現在の状態を復元（リロード対応）
   useEffect(() => {
@@ -259,8 +254,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
             if (latest && (latest.session_order ?? 0) >= latestSessionOrder.current) {
               setSelection((prev) => ({ vmId: latest.vm_id!, taskId: latest.is_running ? null : prev.taskId }));
               if (latest.is_running) {
-                detailRequestId.current = null;
-                setHistoryView(null);
+                clearHistoryDetail();
               } else {
                 const version = restoreVersion.current;
                 void showTaskDetail(latest.session_id!, () => version === restoreVersion.current);
@@ -327,7 +321,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
           break;
       }
     },
-    [acceptServer, addLog, detailRequestId, forgetDeletedTask, refreshHistory, setHistoryView, showTaskDetail, unconfirmedDeletion, updateView]
+    [acceptServer, addLog, clearHistoryDetail, detailRequestId, forgetDeletedTask, refreshHistory, showTaskDetail, unconfirmedDeletion, updateView]
   );
 
   const handleStatusDisconnect = useCallback(() => setStatusSynchronized(false), []);
@@ -341,16 +335,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     []
   );
 
-  const RUNNING_STATES = [
-    "understanding",
-    "planning",
-    "executing",
-    "waiting",
-    "verifying",
-    "recovering",
-  ];
-  const isRunning = RUNNING_STATES.includes(liveView.state);
-  const submitDisabled = isRunning || liveView.state === "paused" || liveView.state === "awaiting_user" || !isVmReady(selectedVm);
+  const submitDisabled = isActiveState(liveView.state) || !isVmReady(selectedVm);
 
   // Hashing may finish after navigation or a newer task notification.
   const handleSubmitStart = useCallback((instruction: string) => {
@@ -538,25 +523,10 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
             selectedId={selectedTaskId}
             detailError={detailError}
             onSelect={selectHistoryTask}
-            onDelete={async (taskId) => {
-              const serverVersion = generation.current.version;
+            onDelete={(taskId) => {
               navigationVersion.current++;
               restoreVersion.current++;
-              historyLoadVersion.current++;
-              if (detailRequestId.current === taskId) selectionVersion.current++;
-              unconfirmedDeletion.current = taskId;
-              try {
-                await deleteTask(taskId);
-              } catch (error) {
-                if (!mounted.current || generation.current.version !== serverVersion) return;
-                if (!(error instanceof ApiError && error.status === 404)) {
-                  throw error;
-                }
-              }
-              if (!mounted.current || generation.current.version !== serverVersion) return;
-              unconfirmedDeletion.current = null;
-              forgetDeletedTask(taskId);
-              addLog("履歴を削除", "state");
+              return deleteHistoryTask(taskId);
             }}
           />
 
