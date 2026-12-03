@@ -17,7 +17,7 @@ class TableMemory:
 
     def remember(self, title, tables, *, document=""):
         for index, rows in enumerate(tables):
-            if not isinstance(rows, list) or not 2 <= len(rows) <= 256:
+            if not isinstance(rows, list) or not 1 <= len(rows) <= 256:
                 continue
             header = rows[0]
             if not isinstance(header, list) or not 1 <= len(header) <= 32:

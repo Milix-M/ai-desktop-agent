@@ -436,8 +436,8 @@ class CuaDesktop:
         if operation == "move":
             for path, result in outcome.items():
                 if "moved_to" in result:
-                    self.moved_files.pop(path, None)
-                    self.moved_files[result["moved_to"]] = result.pop("sha256", None)
+                    digest = result.pop("sha256", None)
+                    self.moved_files[result["moved_to"]] = self.moved_files.pop(path, digest)
             self.workspace_receipt = redact(json.dumps(outcome, ensure_ascii=False))
             self.workspace_index = await self._workspace_call("list")
             if any("error" in result for result in outcome.values()):
