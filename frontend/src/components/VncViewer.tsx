@@ -95,6 +95,7 @@ export default function VncViewer({ onConnectionChange, wsUrl, allowInput = fals
       rfb?.disconnect();
       connectionRef.current = null;
       rfb = null;
+      onChangeRef.current?.(false);
     };
   }, [wsUrl]);
 

@@ -37,14 +37,16 @@ describe("API client", () => {
       }));
     });
 
-    it("bounds an uncertain response and retains a useful retry message", async () => {
+    it.each([
+      ["retry-0000000000000001", "受付結果を確認できません"],
+      [undefined, "応答を確認できません"],
+    ])("bounds an uncertain response and reports it for request ID %s", async (key, message) => {
       vi.useFakeTimers();
       try {
         vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => new Promise((_, reject) => {
           init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
         }));
-        const result = expect(createTask("報告書", "desktop", false, "retry-0000000000000001"))
-          .rejects.toThrow("受付結果を確認できません");
+        const result = expect(createTask("報告書", "desktop", false, key)).rejects.toThrow(message);
         await vi.advanceTimersByTimeAsync(30000);
         await result;
         expect(vi.getTimerCount()).toBe(0);

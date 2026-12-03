@@ -1068,3 +1068,42 @@ test.each([false, true])("the first snapshot chooses the latest task independent
   fireEvent.click(screen.getByRole("button", { name: "停止" }));
   await waitFor(() => expect(controlTask).toHaveBeenCalledExactlyOnceWith("stop", "second", "latest", undefined));
 });
+
+test("a successful VM list taking longer than the poll interval still enables its environment", async () => {
+  vi.useFakeTimers();
+  try {
+    current.running = false;
+    const vm = { id: "desktop", name: "遅延環境", status: "running", health: "healthy", kind: "container" } as VmInfo;
+    vi.mocked(getVms).mockImplementation(() => new Promise(resolve => {
+      setTimeout(() => resolve([vm]), 18000);
+    }));
+    await act(async () => { render(<Home />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(18000); });
+    expect(screen.getByRole("button", { name: /遅延環境.*起動中/ })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "指示" })).toBeEnabled();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a task finishing during environment creation refreshes its open report without taking over navigation", async () => {
+  current.running = false;
+  const creation = deferred<VmInfo>();
+  const result = deferred<TaskDetail>();
+  const second = { id: "new-vm", name: "新環境", kind: "container", status: "running" } as VmInfo;
+  const primary = { ...second, id: "desktop", name: "desktop" };
+  vi.mocked(getVms).mockResolvedValue([primary, second]);
+  vi.mocked(createVm).mockReturnValueOnce(creation.promise);
+  vi.mocked(getTaskDetail).mockResolvedValueOnce({ ...detail("old"), instruction: "集計", state: "executing", success: null })
+    .mockReturnValueOnce(result.promise);
+  render(<Home />);
+  fireEvent.click(await screen.findByTitle("old completed task"));
+  await screen.findByText("タスク: 集計（executing）");
+  fireEvent.click(screen.getByRole("button", { name: "+ コンテナ追加" }));
+  fireEvent.click(screen.getByRole("button", { name: "作成する" }));
+  await waitFor(() => expect(createVm).toHaveBeenCalledOnce());
+  act(() => ws.handler?.({ type: "complete", session_id: "old", vm_id: "desktop", success: true }));
+  expect(getTaskDetail).toHaveBeenCalledTimes(2);
+  await act(async () => creation.resolve(second));
+  expect(screen.getByRole("button", { name: /新環境.*起動中/ }).closest(".vm-tab")).toHaveClass("selected");
+  await act(async () => result.resolve({ ...detail("old"), instruction: "集計" }));
+  expect(screen.getByRole("button", { name: /新環境.*起動中/ }).closest(".vm-tab")).toHaveClass("selected");
+});

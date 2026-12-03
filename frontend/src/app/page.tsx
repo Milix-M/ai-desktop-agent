@@ -140,6 +140,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   const detailRequestId = useRef<string | null>(null);
   const historyLoadVersion = useRef(0);
   const vmsLoadVersion = useRef(0);
+  const loadingVms = useRef(false);
   const navigationVersion = useRef(submission.current ? 1 : 0);
   const initialSnapshotSeen = useRef(false);
   const latestSessionOrder = useRef(0);
@@ -339,6 +340,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
   const refreshVms = useCallback(async () => {
     if (!mounted.current) return;
     const requestVersion = ++vmsLoadVersion.current;
+    loadingVms.current = true;
     const serverVersion = generation.current.version;
     try {
       const list = await getVms();
@@ -350,6 +352,8 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
       });
     } catch {
       // VM一覧なしでも継続
+    } finally {
+      if (requestVersion === vmsLoadVersion.current) loadingVms.current = false;
     }
   }, []);
 
@@ -384,7 +388,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     const serverVersion = generation.current.version;
     let disposed = false;
     refreshVms();
-    const vmTimer = setInterval(refreshVms, 15000);
+    const vmTimer = setInterval(() => { if (!loadingVms.current) void refreshVms(); }, 15000);
     (async () => {
       try {
         const current = await getCurrentTask();
@@ -503,7 +507,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
           if (generation.current.version === previousVersion) {
             refreshHistory();
             const taskId = detailRequestId.current;
-            if (!restoreSelection && taskId && !creationController.current && unconfirmedDeletion.current !== taskId) {
+            if (!restoreSelection && taskId && unconfirmedDeletion.current !== taskId) {
               void showTaskDetail(taskId);
             }
           }
@@ -554,7 +558,7 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
           });
           refreshHistory();
           if (data.session_id && detailRequestId.current === data.session_id &&
-              !creationController.current && unconfirmedDeletion.current !== data.session_id) {
+              unconfirmedDeletion.current !== data.session_id) {
             void showTaskDetail(data.session_id);
           }
           break;
@@ -678,8 +682,9 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
     if (creationController.current) return;
     const controller = new AbortController();
     creationController.current = controller;
-    navigationVersion.current++;
-    const requestVersion = ++selectionVersion.current;
+    const navigation = ++navigationVersion.current;
+    const serverVersion = generation.current.version;
+    selectionVersion.current++;
     const requestedVmId = selectedVmRef.current;
     const kindLabel = kind === "container" ? "コンテナ" : kind === "android" ? "Android" : "VM";
     setCreatingVm(true);
@@ -688,7 +693,8 @@ function DesktopWorkspace({ sessionActions, draft, submission }: {
       if (controller.signal.aborted) return;
       addLog(`${kindLabel}作成開始: ${vm.name}`, "action", vm.id);
       await refreshVms();
-      if (!controller.signal.aborted && requestVersion === selectionVersion.current) {
+      if (!controller.signal.aborted && navigation === navigationVersion.current && serverVersion === generation.current.version) {
+        selectionVersion.current++;
         detailRequestId.current = null;
         setSelection({ vmId: vm.id, taskId: null });
       }

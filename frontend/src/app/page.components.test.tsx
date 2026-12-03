@@ -106,3 +106,19 @@ test.each([new Error("作成結果を確認できません"), "作成結果を�
     expect(createTask).not.toHaveBeenCalled();
   },
 );
+
+test("stopping the selected environment clears its VNC connection and previous resolution", async () => {
+  render(<Home />);
+  await waitFor(() => expect(connections).toHaveLength(1));
+  act(() => connections[0].dispatchEvent(new Event("connect")));
+  expect(screen.getByText("VNC 接続中")).toBeVisible();
+  expect(screen.getByText(/Desktop 1280x800/)).toBeVisible();
+  vi.mocked(getVms).mockResolvedValue([{ id: "desktop", name: "作業環境", status: "exited", health: null,
+    managed: false, kind: "container", vnc_host: "desktop", vnc_port: 5900, ws_port: 0 }]);
+  fireEvent.click(screen.getByRole("button", { name: "作業環境を停止" }));
+  fireEvent.click(screen.getByRole("button", { name: "作業環境の停止を実行" }));
+  await screen.findByRole("button", { name: "作業環境を起動" });
+  expect(connections[0].disconnect).toHaveBeenCalledOnce();
+  expect(await screen.findByText("VNC 未接続")).toBeVisible();
+  expect(screen.queryByText(/Desktop 1280x800/)).not.toBeInTheDocument();
+});
